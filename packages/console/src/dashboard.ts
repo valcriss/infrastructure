@@ -26,6 +26,7 @@ export interface StackHealth {
 }
 
 export interface StackStatusInput {
+  stackId?: string;
   deployedRevision: number | null;
   hostOnline: boolean;
   inventoryObservedAt: Date | null;
@@ -74,6 +75,18 @@ export function deriveStackStatus(input: StackStatusInput): StackHealth {
   }
 
   const problems: string[] = [];
+  // La racine de travail dépend de l'agent. Le sous-dossier porte l'identifiant de la stack.
+  if (input.stackId) {
+    const suffix = "/" + input.stackId + "/compose.yaml";
+    const external = new Set<string>();
+    for (const c of input.containers) {
+      const files = c.composeConfigFiles;
+      if (files && files.length < 1000 && (!files.endsWith(suffix) || files.includes(","))) {
+        external.add(c.composeService ?? c.names[0] ?? c.id.slice(0, 12));
+      }
+    }
+    for (const service of external) problems.push(service + " : fichier Compose externe à la stack gérée");
+  }
   // Un conteneur terminé avec le code 0 est considéré comme une tâche achevée (migration, init…).
   const crashed = input.containers.filter((c) => c.state !== "running" && !(c.state === "exited" && c.exitCode === 0));
   for (const c of crashed) {
@@ -443,6 +456,7 @@ export class Dashboard {
       const host = hostById.get(s.host_id);
       const online = this.deps.isOnline(s.host_id);
       const health = deriveStackStatus({
+        stackId: s.id,
         deployedRevision: s.deployed_revision,
         hostOnline: online,
         inventoryObservedAt: host?.inventory_observed_at ?? null,

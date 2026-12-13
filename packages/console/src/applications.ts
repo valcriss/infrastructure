@@ -174,6 +174,7 @@ export async function listApplications(deps: Deps, now = Date.now()): Promise<Ap
       const containers = projects.get(s.name) ?? [];
       projects.delete(s.name);
       const health = deriveStackStatus({
+        stackId: s.id,
         deployedRevision: s.deployed_revision,
         hostOnline: online,
         inventoryObservedAt: h.inventory_observed_at,

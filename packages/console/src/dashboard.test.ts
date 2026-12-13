@@ -36,6 +36,17 @@ const input = (over: Partial<StackStatusInput> = {}): StackStatusInput => ({
 });
 
 describe("deriveStackStatus — ce qui est su et ce qui est inconnu", () => {
+  it("signale un redéploiement partiel depuis un ancien projet Compose", () => {
+    const web = ctr({ svc: "web", composeConfigFiles: "/workspace/abc/compose.yaml" });
+    const db = ctr({ svc: "db", composeConfigFiles: "/legacy/docker-compose.yml" });
+    const check = () => deriveStackStatus(input({ stackId: "abc", containers: [web, db] }));
+    expect(check()).toMatchObject({ status: "degraded", reason: "db : fichier Compose externe à la stack gérée" });
+    db.composeConfigFiles = "/workspace/abc/compose.yaml";
+    expect(check().status).toBe("running");
+    delete db.composeConfigFiles;
+    expect(check().status).toBe("running");
+  });
+
   it("running : tous les conteneurs en marche", () => {
     const h = deriveStackStatus(input());
     expect(h.status).toBe("running");
