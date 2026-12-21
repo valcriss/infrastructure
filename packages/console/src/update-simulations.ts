@@ -24,6 +24,8 @@ interface Deps {
   candidates: CandidateScans;
   scans: ScanService;
   backup: () => Promise<Pick<BackupStatus, "state" | "pendingRevisions">>;
+  /** Pousse la révision préparée dans Git avant le lancement d'une campagne réelle. */
+  syncBackup?: () => Promise<void>;
 }
 
 export interface UpdateWindow { start: number; end: number }
@@ -280,6 +282,7 @@ export class UpdateSimulations {
     try {
       if (!this.launcher || !job.evidence || !job.approved_by) throw Object.assign(Error(), { code: "executor_unavailable" });
       const { revision } = await this.prepare(job.stack_id, job.id, job.requested_by);
+      await this.deps.syncBackup?.();
       await this.launcher(job.stack_id, job.id, { ...job.evidence, revision }, job.approved_by, job.requested_by);
       await audit(this.pool, job.requested_by, "updates.campaign.launch", job.stack_id, "success");
     } catch (error) {

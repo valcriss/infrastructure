@@ -597,7 +597,7 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
   registerBackupRoutes(app, { backup, session: auth, apiAuth });
   const applications = () => listApplications({ pool, metrics, scans, watcher, isOnline: (id) => gateway.isOnline(id) });
   const simulations = new UpdateSimulations(pool, { applications, registry: registryClient, watcher, candidates,
-    scans, backup: () => backup.status() }, config.simulationTimezone,
+    scans, backup: () => backup.status(), syncBackup: () => backup.sync() }, config.simulationTimezone,
     { window: config.updateWindow, minAgeHours: config.publicationDelayHours });
   app.addHook("onClose", async () => simulations.close());
   const rollouts = new Rollouts(pool, { applications, simulations, ops, registry: registryClient,
