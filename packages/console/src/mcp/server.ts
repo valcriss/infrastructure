@@ -17,6 +17,9 @@ import { POLICIES } from "../image-tags.js";
 import type { OperationsService } from "../operations.js";
 import { listExceptions, readPolicy, savePolicy, StackPolicy } from "../automation.js";
 import { HttpError } from "../http-error.js";
+import { registerDiagnostics, type Diagnostics } from "./diagnostics.js";
+import { registerLifecycleTools, type Plan } from "./lifecycle.js";
+import { redactText } from "./secrets.js";
 
 const https = z.url({ protocol: /^https$/ }).refine(value => {
   const u = new URL(value);
@@ -44,18 +47,21 @@ const failure = (code: string, message: string, retryable: boolean) =>
   ({ ...result({ error: { code, message, retryable } }), isError: true });
 export const classify = (error: unknown) => {
   const status = error instanceof HttpError ? error.status : 0;
+  if (error instanceof HttpError && error.code === "compose_forbidden")
+    return { ...result({ error: { code: "compose_forbidden", message: "Compose refusé par la politique de sécurité", retryable: false, violations: error.details } }), isError: true };
   if (status === 429) return failure("rate_limited", "Trop de demandes, réessayer plus tard", true);
   if (status === 404) return failure("not_found", "Ressource introuvable ou non autorisée", false);
-  if (status === 409) return failure("conflict", "Conflit avec l’état actuel", false);
-  if (status === 400 || status === 422) return failure("invalid_request", "Paramètres invalides", false);
+  if (status === 409) return failure("conflict", error instanceof HttpError ? error.message : "Conflit avec l’état actuel", false);
+  if (status === 400 || status === 422) return failure("invalid_request", error instanceof HttpError ? error.message : "Paramètres invalides", false);
   if (status === 403) return failure("forbidden", "Action refusée", false);
   return failure("unavailable", "Action refusée ou indisponible", false);
 };
 
 export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
   applications: () => Promise<Application[]>,
-  services: { watcher: ImageWatcher; candidates: CandidateScans; scans: ScanService; ops: OperationsService; simulations: UpdateSimulations },
+  services: { watcher: ImageWatcher; candidates: CandidateScans; scans: ScanService; ops: OperationsService; simulations: UpdateSimulations; diagnostics?: Diagnostics; removalPlan?: (hostId: string, stack: { id: string; project: string }) => Promise<unknown> },
   key?: JWTVerifyGetKey) {
+  const plans = new Map<string, Plan>();
   const config = settings.parse(JSON.parse(raw));
   const resource = config.origin + "/mcp";
   const discovery = "/.well-known/oauth-protected-resource";
@@ -173,8 +179,19 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
         const op = await ops.get(operationId);
         if (!op || op.stackId !== stackId) throw new HttpError(404, "not_found", "Introuvable");
         const { id, type, status, revision, createdAt, finishedAt } = op;
-        return { id, type, status, revision, createdAt, finishedAt, done: !["pending", "running"].includes(status) };
+        const failed = ["failed", "unknown"].includes(status) && op.error ? { error: redactText(String(op.error)).slice(0, 500) } : {};
+        return { id, type, status, revision, createdAt, finishedAt, ...failed, done: !["pending", "running"].includes(status) };
       }));
+      const hostAllowed = (id: string) => allowed(grant.hosts, id);
+      if (services.diagnostics) {
+        registerDiagnostics({ server, pool, diag: services.diagnostics, run, checkStack, hostAllowed,
+          visibleStackIds: async () => grant.stacks === "*" ? "*" : grant.stacks });
+      }
+      registerLifecycleTools({ server, pool, actor, owner, run, checkStack, hostAllowed, ops, plans,
+        grant: { hosts: grant.hosts, stacks: grant.stacks, create: grant.create, manage: grant.updates },
+        scopes, operator: hasRole(user.role, "operator"),
+        ...(services.removalPlan ? { removalPlan: services.removalPlan } : {}),
+        ...(services.diagnostics ? { isOnline: services.diagnostics.isOnline } : {}) });
       server.registerTool("get_available_versions", {
         description: "Dernières vérifications de registre, versions admissibles et digests par service",
         inputSchema: { ...stackInput, ...page }, annotations: { readOnlyHint: true },

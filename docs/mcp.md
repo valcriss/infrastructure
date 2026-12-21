@@ -30,8 +30,11 @@ Les listes d'UUID limitent l'accès. Une liste vide refuse tout. La valeur JSON 
 | list_hosts | hosts, projection sans identifiants secrets | lecteur, infra:read | hôte masqué |
 | list_stacks, list_updates | listApplications | lecteur, infra:read | filtrage, pagination, aucun Compose |
 | create_stack | createStack | opérateur, infra:read et infra:create | révision 1 sans déploiement, doublon refusé |
-| À faire · édition et import | stack-routes, project-routes | opérateur, infra:write | aperçu, conflit de révision, politiques Docker |
-| À faire · exploitation | operations, stack-routes | opérateur, infra:deploy | confirmation critique et idempotence |
+| get_host, get_health, get_logs, get_metrics, list_alerts, get_stack_config, list_revisions, get_revision, list_projects | diagnostics, lifecycle | lecteur, infra:read | secrets masqués, logs bornés (200 lignes), agent hors ligne distingué |
+| preview_change, apply_change, abandon_revision, restore_revision | stack-routes, révisions | opérateur, infra:updates et updates: true | plan lié à l'acteur, la stack, la révision et au condensat, 15 min, Compose contrôlé |
+| deploy_stack, start_stack, stop_stack, restart_stack | operations | opérateur, infra:updates et updates: true | idempotencyKey obligatoire, suivi get_operation |
+| preview_stack_creation, confirm_stack_creation | createStack | opérateur, infra:create et create: true, toutes stacks | adoption explicite, aucun déploiement |
+| get_removal_plan | removal-routes | opérateur, infra:updates | plan en lecture seule, suppression réservée au Web |
 | À faire · suppression | removal-routes | administrateur, infra:destroy | plan validé hors MCP, rejeu refusé |
 | list_operations | OperationsService | lecteur, infra:read | statut sans journaux |
 | get_available_versions, compare_versions | ImageWatcher, CandidateScans, ScanService | lecteur, infra:read | vérification datée, synthèse Trivy |
@@ -55,7 +58,7 @@ L'API REST expose GET et PUT sur `/api/v1/settings/automation` et `/api/v1/stack
 - `{"mode":"manual","pause":{"reason":"Maintenance","until":null}}` suspend sans échéance et conserve le mode manuel pour la reprise. Une échéance UTC ISO 8601 est également possible.
 - Les motifs sont sauvegardés dans Git en clair. Ne jamais y inscrire de secret. À la restauration sur une console contenant déjà des applications, le mode global de destination reste prioritaire. Les anciennes sauvegardes sans paramètres d'automatisation restent lisibles.
 
-La sélection des tags reste configurable par service. Le réglage global initial est automatique. Seules les simulations sont planifiables. Le déploiement via MCP reste indisponible.
+La sélection des tags reste configurable par service. Le réglage global initial est automatique. Seules les simulations sont planifiables. Le déploiement via MCP exige un plan validé puis `deploy_stack` (voir « Consultation et cycle de vie »).
 
 ## Parcours de simulation
 
@@ -113,3 +116,17 @@ Authentik : application `infra-mcp` et fournisseur OAuth2 « Infra MCP », publi
 
 Activation (action humaine, non faite) : calculer pour chaque compte le sujet `sub` (hashed_user_id) et l'UUID du compte console, définir `MCP_CONFIG` hors dépôt (`origin`, `issuer`, `jwks`, `grants` avec `client` = `https://infra.asterie.eu/mcp`), redéployer la console avec accord, puis connecter Claude (Paramètres → Connecteurs → ajouter `https://infra.asterie.eu/mcp`) et ChatGPT (mode développeur → connecteur MCP, même URL, OAuth). Contrôler ensuite `aud`, `iss`, `azp`, `scope`, la rotation du JWKS et la révocation d'une session.
 
+
+## Consultation et cycle de vie (Lots 04 et 05)
+
+**Lecture** (`infra:read`) : `get_host` (agent, version, réseaux, informations Docker), `get_health` (diagnostic `agent_offline`, `no_data`, `application_failure` ou `healthy`), `get_logs` (200 lignes au plus, filtre `contains`, secrets masqués, `available:false` si l'agent est hors ligne), `get_metrics` (`1h`, `6h`, `24h`, `7d`), `list_alerts`, `get_stack_config` (variables sensibles sans valeur, fichiers listés, contrôle Compose), `list_revisions`, `get_revision` (`compareTo` pour la différence), `list_projects` (projets observés pouvant être adoptés). Tout texte renvoyé traverse le filtre `secrets.ts` : paires `clé=valeur` sensibles, Bearer, Basic, JWT, jetons de forges, identifiants dans les URL.
+
+**Écriture** (`infra:updates` et `updates: true`, rôle opérateur) : `preview_change` (compose, variables, environment, image, healthcheck, traefik, file) renvoie un `planId` valable 15 minutes, lié à l'acteur, à la stack, à la révision attendue et au condensat, avec différence filtrée et contrôle Compose. `apply_change` crée la révision sans déployer ; un rejeu renvoie `replayed`. `deploy_stack`, `start_stack`, `stop_stack`, `restart_stack` sont asynchrones et exigent une `idempotencyKey` (8 à 64 caractères, unique par propriétaire) ; suivre avec `get_operation`. `abandon_revision` refuse la révision en service, `restore_revision` annule un abandon. `get_removal_plan` est en lecture seule ; la suppression reste réservée au Web.
+
+**Création** (`infra:create`, `create: true`, `stacks: "*"`) : `preview_stack_creation` puis `confirm_stack_creation`. `adopt: true` n'accepte qu'un projet observé sur l'hôte.
+
+**Contrôle Compose** : sont refusés `privileged`, capacités dangereuses, `pid`/`ipc`/`uts`/`userns_mode`/`cgroup` hôte, `network_mode` hôte ou conteneur, `devices`, `build`, `security_opt` non confiné, montages liés ou chemins hôte, socket Docker, `driver_opts` de volume. Les avertissements couvrent secret en clair, port publié sur toutes les interfaces, réseau externe, exécution en root, Traefik sans middleware d'authentification. Erreur `compose_forbidden` avec la liste des violations.
+
+**Aucune destruction depuis MCP.** Les messages d'erreur 400, 409 et 422 portent le motif métier (révision modifiée, clé d'idempotence déjà utilisée, agent hors ligne).
+
+**Procédure de validation depuis Claude et ChatGPT** (compte de l'utilisateur) : 1) ajouter à la grant de daniel `create` et `updates` à `true` seulement si les outils d'écriture sont voulus, puis recréer la console ; 2) reconnecter le connecteur pour obtenir les scopes `infra:create` et `infra:updates` ; 3) demander la liste des outils (40 attendus) ; 4) lecture : `get_health` et `get_logs` sur une application ; 5) écriture sur une application de test : `preview_change` puis `apply_change`, `deploy_stack`, `get_operation` ; 6) vérifier qu'un Compose avec `privileged: true` est refusé et qu'un appel `deploy_stack` répété avec la même clé ne crée pas de seconde opération.
