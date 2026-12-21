@@ -56,6 +56,8 @@ export interface LifecycleContext {
   isOnline?: (hostId: string) => boolean;
 }
 
+const NETWORK_ATTRS = ["aliases", "ipv4_address", "ipv6_address", "link_local_ips", "mac_address", "driver_opts", "priority", "gw_priority", "interface_name"] as const;
+const networkValue = z.union([z.string().max(256), z.number(), z.boolean(), z.array(z.string().max(256)).max(50), z.record(z.string(), z.string().max(256))]);
 const key = z.string().regex(/^[A-Za-z0-9_.:-]{8,64}$/);
 const variable = z.union([z.string().max(10_000), z.strictObject({ value: z.string().max(10_000).optional(), sensitive: z.boolean().optional() })]);
 const Change = z.discriminatedUnion("kind", [
@@ -65,6 +67,7 @@ const Change = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("image"), service: z.string().min(1).max(128), image: z.string().max(256).regex(/^[a-z0-9][a-z0-9._:/-]*(:[\w.-]+|@sha256:[a-f0-9]{64})$/) }),
   z.strictObject({ kind: z.literal("healthcheck"), service: z.string().min(1).max(128), test: z.string().min(1).max(1000), interval: z.string().max(16), timeout: z.string().max(16), retries: z.number().int(), startPeriod: z.string().max(16) }),
   z.strictObject({ kind: z.literal("traefik"), service: z.string().min(1).max(128), expose: z.boolean().default(true), hosts: z.array(z.string().max(253)).max(5).default([]), port: z.number().int().default(0), middlewares: z.array(z.string().max(100)).max(10).default([]) }),
+  z.strictObject({ kind: z.literal("network"), service: z.string().min(1).max(128), network: z.string().min(1).max(128), set: z.partialRecord(z.enum(NETWORK_ATTRS), networkValue).optional(), unset: z.array(z.enum(NETWORK_ATTRS)).max(20).optional(), detach: z.boolean().default(false) }),
   z.strictObject({ kind: z.literal("file"), path: z.string().max(200), content: z.string().max(200_000).optional(), sensitive: z.boolean().optional() }),
 ]);
 
@@ -87,6 +90,31 @@ const guardOrThrow = (compose: string): ComposeReport => {
 };
 
 const domains = (compose: string) => [...new Set([...compose.matchAll(/Host\(`([^`]+)`\)/g)].map(m => m[1]!))];
+
+const MASKED = /\*\*\*/;
+const refuseMasked = (...values: (string | undefined)[]) => {
+  if (values.some(v => v !== undefined && MASKED.test(v)))
+    throw new HttpError(422, "masked_values", "Le contenu contient des valeurs masquées (***) renvoyées par les outils de lecture : elles ne sont jamais écrites. Utilisez une modification ciblée (network, environment, image, healthcheck, traefik, variables) qui préserve les secrets existants.");
+};
+
+function editNetwork(compose: string, service: string, network: string, set: Record<string, unknown>, unset: string[], detach: boolean): string {
+  const doc = parseDocument(compose);
+  if (!doc.hasIn(["services", service])) throw new HttpError(404, "service_not_found", "Service introuvable");
+  if (!doc.hasIn(["networks", network])) throw new HttpError(404, "network_not_found", "Réseau non déclaré dans le Compose");
+  const current = doc.getIn(["services", service, "networks"]);
+  const json = (current && typeof (current as { toJSON?: unknown }).toJSON === "function" ? (current as { toJSON(): unknown }).toJSON() : current) as unknown;
+  const map: Record<string, Record<string, unknown> | null> = Array.isArray(json)
+    ? Object.fromEntries((json as string[]).map(n => [n, null])) : { ...((json as Record<string, Record<string, unknown> | null> | undefined) ?? {}) };
+  if (detach) delete map[network];
+  else {
+    const attrs = { ...(map[network] ?? {}) };
+    for (const k of unset) delete attrs[k];
+    Object.assign(attrs, set);
+    map[network] = attrs;
+  }
+  doc.setIn(["services", service, "networks"], doc.createNode(map));
+  return String(doc);
+}
 
 export function registerLifecycleTools(ctx: LifecycleContext) {
   const { server, pool, actor, run, plans } = ctx;
@@ -188,7 +216,7 @@ export function registerLifecycleTools(ctx: LifecycleContext) {
 
   // --- Lot 05 : modifications prévisualisées puis appliquées ---
   server.registerTool("preview_change", {
-    description: "Prévisualiser une modification (compose, variables, environment, image, healthcheck, traefik, file) : différence, contrôle Compose, dépendances externes. Renvoie un planId valable 15 min, à appliquer avec apply_change.",
+    description: "Prévisualiser une modification (compose, variables, environment, image, healthcheck, traefik, network, file) : différence, contrôle Compose, dépendances externes. Renvoie un planId valable 15 min, à appliquer avec apply_change.",
     inputSchema: { ...stackId, expectedRevision: z.number().int().positive(), change: Change, message: z.string().max(200).optional() },
     annotations: { readOnlyHint: true },
   }, ({ stackId: id, expectedRevision, change, message }) => run("preview_change", id, async () => {
@@ -201,9 +229,13 @@ export function registerLifecycleTools(ctx: LifecycleContext) {
     const settings = change.kind === "traefik" ? await getTraefikSettings(pool) : null;
     const mutate = (c: RevisionContent): RevisionContent => {
       switch (change.kind) {
-        case "compose": return { ...c, compose: change.compose };
-        case "variables": return { ...c, variables: applyVariableChanges(c.variables, change.set, change.unset) };
+        case "compose": refuseMasked(change.compose); return { ...c, compose: change.compose };
+        case "variables": {
+          refuseMasked(...Object.values(change.set ?? {}).map(v => typeof v === "string" ? v : v.value));
+          return { ...c, variables: applyVariableChanges(c.variables, change.set, change.unset) };
+        }
         case "environment": {
+          refuseMasked(...Object.values(change.set ?? {}));
           for (const [n, v] of [...Object.entries(change.set ?? {}), ...(change.unset ?? []).map(n => [n, ""] as const)]) {
             const err = validateEnvironmentName(n) ?? validateVariableValue(v);
             if (err) throw new HttpError(400, "invalid_request", `${n} : ${err}`);
@@ -223,7 +255,9 @@ export function registerLifecycleTools(ctx: LifecycleContext) {
           const context = { routerName: traefikRouterName(row.name, change.service), entryPoint: settings.httpsEntryPoint, certResolver: settings.certResolver, network: settings.network };
           try { return { ...c, compose: editServiceTraefik(c.compose, change.service, context, change.expose ? exposure : null) }; } catch (e) { return editError(e); }
         }
+        case "network": return { ...c, compose: editNetwork(c.compose, change.service, change.network, change.set ?? {}, change.unset ?? [], change.detach) };
         case "file": {
+          refuseMasked(change.content);
           const err = validateFilePath(change.path);
           if (err) throw new HttpError(400, "invalid_request", err);
           const files = { ...c.files };
