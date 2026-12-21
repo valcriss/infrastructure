@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { createPool, migrate } from "./db.js";
-import { simulationDay, UpdateSimulations } from "./update-simulations.js";
+import { nextWindowOpening, simulationDay, UpdateSimulations } from "./update-simulations.js";
 import { createStack, getRevision } from "./stacks.js";
 import { OperationsService } from "./operations.js";
 import { Rollouts } from "./update-rollouts.js";
@@ -22,6 +22,13 @@ it("applique une fenêtre configurable, y compris au-delà de minuit", () => {
   expect(at("23:30", { start: 22, end: 2 })).toBe("2026-12-01");
   expect(at("01:30", { start: 22, end: 2 })).toBe("2026-11-30");
   expect(at("12:00", { start: 22, end: 2 })).toBeNull();
+});
+
+it("calcule le prochain passage du planificateur", () => {
+  const w = { start: 3, end: 5 };
+  expect(nextWindowOpening(new Date("2026-12-01T10:30:00Z"), "UTC", w)).toEqual({ active: false, next: "2026-12-02T03:00:00.000Z" });
+  expect(nextWindowOpening(new Date("2026-12-01T04:10:00Z"), "UTC", w)).toEqual({ active: true, next: null });
+  expect(nextWindowOpening(new Date("2026-12-01T20:00:00Z"), "Europe/Paris", w).next).toBe("2026-12-02T02:00:00.000Z");
 });
 
 const url = process.env.TEST_DATABASE_URL;

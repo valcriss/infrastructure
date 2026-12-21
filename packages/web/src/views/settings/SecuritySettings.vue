@@ -2,6 +2,7 @@
 import AutomationPolicyCard from "../../components/AutomationPolicyCard.vue";
 import { onMounted, reactive, ref } from "vue";
 import { api, describeError, type MinSeverity, type RegistryEntry, type SecuritySettings } from "../../api";
+import UpdateSchedule from "../../components/UpdateSchedule.vue";
 import AcceptedRisks from "../../components/AcceptedRisks.vue";
 import PanelCard from "../../components/PanelCard.vue";
 import NotificationSettings from "../../components/NotificationSettings.vue";
@@ -81,6 +82,7 @@ onMounted(() => void load());
 
 <template>
   <div class="space-y-4">
+    <UpdateSchedule />
     <AutomationPolicyCard />
     <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
     <p v-if="info" role="status" class="text-sm text-green-700">{{ info }}</p>

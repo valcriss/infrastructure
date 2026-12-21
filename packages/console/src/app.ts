@@ -1,8 +1,9 @@
 import cookie from "@fastify/cookie";
 import { RecoveryEvidence, Rollouts } from "./update-rollouts.js";
 import { evidenceFresh, CampaignBody } from "./update-evidence.js";
-import { UpdateSimulations } from "./update-simulations.js";
+import { UpdateSimulations, nextWindowOpening } from "./update-simulations.js";
 import { registerMcp } from "./mcp/server.js";
+import { registerMcpAdminRoutes } from "./mcp/admin.js";
 import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import {
@@ -575,7 +576,8 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
   registerRegistryImageRoutes(app, { auth: apiAuth, images: registryImages });
   registerNotificationRoutes(app, { pool, auth: apiAuth, notifier });
   registerRegistryMaintenanceRoutes(app, { pool, auth: apiAuth, retention, gc: registryGc });
-  registerRemediationRoutes(app, { auth: apiAuth, remediation, apply: new RemediationApply(pool, remediation) });
+  const remediationApply = new RemediationApply(pool, remediation);
+  registerRemediationRoutes(app, { auth: apiAuth, remediation, apply: remediationApply });
   registerRemediationAutoRoutes(app, { pool, auth: apiAuth, auto: remediation.auto });
   registerRemediationVerifyRoutes(app, { pool, auth: apiAuth });
   registerProjectRoutes(app, { pool, auth: apiAuth, observedWatcher, storage, metrics, logStreams, isOnline: (id) => gateway.isOnline(id), applications: () => listApplications({ pool, metrics, scans, watcher, isOnline: (id) => gateway.isOnline(id) }) });
@@ -594,6 +596,7 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
   registerCustomImageRoutes(app, { pool, auth });
   registerCandidateRoutes(app, { pool, auth, candidates, scans, watcher, registryClient });
   registerTerminalRoutes(app, { pool, auth, service: terminals, hasFactor: async (id) => ((await pool.query("SELECT 1 FROM passkeys WHERE user_id = $1", [id])).rowCount ?? 0) > 0 });
+  registerMcpAdminRoutes(app, { pool, auth, raw: config.mcpConfig });
   registerBackupRoutes(app, { backup, session: auth, apiAuth });
   const applications = () => listApplications({ pool, metrics, scans, watcher, isOnline: (id) => gateway.isOnline(id) });
   const simulations = new UpdateSimulations(pool, { applications, registry: registryClient, watcher, candidates,
@@ -615,6 +618,13 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
     return reply.code(202).send(await simulations.enqueue(ids, req.actor, body.stopOnBlock, null,
       { user: req.user.id, evidence: { ...body.evidence, revision: 1 }, delaySeconds: body.delaySeconds }));
   });
+  app.get("/api/v1/updates/schedule", { preHandler: apiAuth }, async () => ({
+    enabled: Boolean(config.simulationTimezone),
+    timezone: config.simulationTimezone ?? null,
+    window: config.updateWindow,
+    publicationDelayHours: config.publicationDelayHours,
+    ...(config.simulationTimezone ? nextWindowOpening(new Date(), config.simulationTimezone, config.updateWindow) : { active: false, next: null }),
+  }));
   app.get("/api/v1/updates/campaigns/:campaign", { preHandler: apiAuth }, req =>
     simulations.campaignReport(z.object({ campaign: z.uuid() }).parse(req.params).campaign));
   const simulationParams = z.object({ id: z.uuid() });
@@ -642,6 +652,7 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
   });
   if (config.mcpConfig) registerMcp(app, config.mcpConfig, pool, applications, { watcher, candidates, scans, ops, simulations,
     diagnostics: { isOnline: (id) => gateway.isOnline(id), logs: logStreams, metrics, dashboard },
+    security: { remediation, apply: remediationApply },
     removalPlan: (hostId, stack) => removalPlans.plan(hostId, stack) });
 
   app.get("/agent/ws", { websocket: true }, (socket) => gateway.handle(socket));

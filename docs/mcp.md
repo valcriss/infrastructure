@@ -130,3 +130,23 @@ Activation (action humaine, non faite) : calculer pour chaque compte le sujet `s
 **Aucune destruction depuis MCP.** Les messages d'erreur 400, 409 et 422 portent le motif métier (révision modifiée, clé d'idempotence déjà utilisée, agent hors ligne).
 
 **Procédure de validation depuis Claude et ChatGPT** (compte de l'utilisateur) : 1) ajouter à la grant de daniel `create` et `updates` à `true` seulement si les outils d'écriture sont voulus, puis recréer la console ; 2) reconnecter le connecteur pour obtenir les scopes `infra:create` et `infra:updates` ; 3) demander la liste des outils (40 attendus) ; 4) lecture : `get_health` et `get_logs` sur une application ; 5) écriture sur une application de test : `preview_change` puis `apply_change`, `deploy_stack`, `get_operation` ; 6) vérifier qu'un Compose avec `privileged: true` est refusé et qu'un appel `deploy_stack` répété avec la même clé ne crée pas de seconde opération.
+
+## Sécurité des images et remédiation (Lot 09)
+
+**Lecture** (`infra:read`) : `get_scan_queue` (file globale Trivy : compteurs globaux, détail limité aux hôtes de la grant), `list_risk_acceptances` (risques acceptés, expiration, justification filtrée ; lecture seule), `get_stack_image_scans` (scans des images en service d'une stack), `get_remediation_eligibility`, `list_remediations`, `get_remediation` (provenance : digests source et corrigé, erreurs filtrées), `get_remediation_targets` (applications cibles limitées aux hôtes et stacks autorisés).
+
+**Écriture** (`infra:updates`, `updates: true`, rôle opérateur, `stacks: "*"` car l'image corrigée est partagée) : `start_remediation` et `cancel_remediation`. `preview_remediation_revision` contrôle l'application cible (droits, stack non gérée, Compose) et renvoie un `planId` de 15 minutes lié à l'acteur, la stack, la révision et au condensat de l'image corrigée ; `apply_remediation_revision` crée la révision sans jamais déployer (`deployed:false`), puis le déploiement passe par `deploy_stack`. Le nouveau scan et la provenance restent visibles via `get_remediation`.
+
+**Aucun outil** de création ou de révocation de risque accepté : ces décisions restent réservées aux administrateurs dans le Web.
+
+**Prochain passage du planificateur** : `GET /api/v1/updates/schedule` (lecture) renvoie `enabled`, `timezone`, `window`, `publicationDelayHours`, `active` et `next` (prochaine ouverture de la fenêtre, ISO UTC, `null` si la fenêtre est ouverte ou le planificateur inactif). Il s'affiche dans Paramètres → Sécurité des images.
+
+**Recette serveur** (stack jetable) : file de scans, scans réels Trivy, registre privé authentifié et refus d'une remédiation sur distribution en fin de vie vérifiés ; la remédiation complète exige le registre géré derrière Traefik avec un domaine public (non recettée).
+
+## Écran « Paramètres → MCP & IA » et guide d'exploitation (Lot 10)
+
+Écran réservé aux administrateurs (API `/api/v1/mcp/status`, `/api/v1/mcp/audit`, `/api/v1/mcp/grants/revoke|restore`) : activation, URL du connecteur à copier, URL de découverte, émetteur, périmètres, accès accordés (jamais le sujet complet, aucun secret), validations 24 h, audit `mcp.*`. La révocation de l'écran est locale (table `mcp_revocations`) : elle bloque immédiatement le client et le compte, sans toucher à Authentik ni à `MCP_CONFIG` ; « Rétablir » l'annule. Les droits, hôtes et stacks se modifient dans `MCP_CONFIG` ; les comptes autorisés, le MFA, la durée de session et les URL de retour dans Authentik.
+
+**Claude** : Paramètres → Connecteurs → ajouter l'URL du connecteur, s'authentifier dans Authentik. **ChatGPT** : mode développeur → connecteur MCP, même URL, OAuth ; si Authentik refuse une URL de retour (`redirect_uri_no_match`), relever l'URL dans les événements Authentik et l'ajouter en correspondance stricte.
+
+**Diagnostic** : `/mcp` sans jeton doit répondre 401 avec `WWW-Authenticate` ; la découverte OAuth 200 ; 403 = grant absente, compte inactif ou accès révoqué ; vérifier `iss`, `aud`, `client_id`, `sub`, `scope`. **Désactivation** : vider `MCP_CONFIG` et redémarrer la console (les routes disparaissent), ou révoquer un accès depuis l'écran. **Récupération** : restaurer `.env` depuis la sauvegarde, `docker compose up -d console`.

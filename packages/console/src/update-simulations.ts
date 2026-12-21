@@ -42,6 +42,18 @@ export function simulationDay(date: Date, zone: string, window: UpdateWindow = {
   return new Date(day).toISOString().slice(0, 10);
 }
 
+/** Prochain passage du planificateur : fenêtre en cours, sinon prochaine ouverture (heure pleine) dans les 48 h. */
+export function nextWindowOpening(now: Date, zone: string, window: UpdateWindow) {
+  if (simulationDay(now, zone, window)) return { active: true, next: null as string | null };
+  const first = Math.ceil(now.getTime() / 3_600_000) * 3_600_000;
+  for (let h = 0; h <= 48; h++) {
+    const at = new Date(first + h * 3_600_000);
+    if (simulationDay(at, zone, window) && !simulationDay(new Date(at.getTime() - 3_600_000), zone, window))
+      return { active: false, next: at.toISOString() };
+  }
+  return { active: false, next: null as string | null };
+}
+
 type Job = { id: string; campaign: string; stack_id: string; requested_by: string; scheduled_day: string | null; stop_on_block: boolean;
   execute: boolean; approved_by: string | null; evidence: Evidence | null; created_at: Date };
 const waitable = /:(current|candidate)_(scan_missing|scan_stale|database_stale)$|:candidate_(pulling|scanning)$/;
