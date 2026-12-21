@@ -139,6 +139,10 @@ Activation (action humaine, non faite) : calculer pour chaque compte le sujet `s
 
 **Aucun outil** de création ou de révocation de risque accepté : ces décisions restent réservées aux administrateurs dans le Web.
 
+**Prochain passage du planificateur** : `GET /api/v1/updates/schedule` (lecture) renvoie `enabled`, `timezone`, `window`, `publicationDelayHours`, `active` et `next` (prochaine ouverture de la fenêtre, ISO UTC, `null` si la fenêtre est ouverte ou le planificateur inactif). Il s'affiche dans Paramètres → Sécurité des images.
+
+**Recette serveur** (stack jetable) : file de scans, scans réels Trivy, registre privé authentifié et refus d'une remédiation sur distribution en fin de vie vérifiés ; la remédiation complète exige le registre géré derrière Traefik avec un domaine public (non recettée).
+
 ## Écran « Paramètres → MCP & IA » et guide d'exploitation (Lot 10)
 
 Écran réservé aux administrateurs (API `/api/v1/mcp/status`, `/api/v1/mcp/audit`, `/api/v1/mcp/grants/revoke|restore`) : activation, URL du connecteur à copier, URL de découverte, émetteur, périmètres, accès accordés (jamais le sujet complet, aucun secret), validations 24 h, audit `mcp.*`. La révocation de l'écran est locale (table `mcp_revocations`) : elle bloque immédiatement le client et le compte, sans toucher à Authentik ni à `MCP_CONFIG` ; « Rétablir » l'annule. Les droits, hôtes et stacks se modifient dans `MCP_CONFIG` ; les comptes autorisés, le MFA, la durée de session et les URL de retour dans Authentik.

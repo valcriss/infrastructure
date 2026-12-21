@@ -764,6 +764,45 @@
         }
       }
     },
+    "/api/v1/updates/schedule": {
+      "get": {
+        "summary": "Prochain passage du planificateur de mises à jour",
+        "tags": [
+          "Sécurité des images"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Activation, fuseau, fenêtre, délai de publication, fenêtre en cours ou prochaine ouverture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentification requise ou invalide",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/updates/campaigns/{campaign}": {
       "get": {
         "summary": "Rapport consolidé d'une campagne",
