@@ -54,10 +54,11 @@ it.skipIf(!url)("MCP Lots 04/05 : lecture filtrée, plan, application, idempoten
       for (const t of ["preview_change", "apply_change", "deploy_stack", "stop_stack", "restore_revision", "preview_stack_creation"]) expect(readerTools).not.toContain(t);
       expect((await writer.listTools()).tools.map(t => t.name)).toEqual(expect.arrayContaining(["preview_change", "apply_change", "deploy_stack", "restart_stack"]));
 
-      const compose = "services:\n  web:\n    image: nginx:1.27\n    environment:\n      DB_PASSWORD: hunter2\n";
+      const base = "services:\n  web:\n    image: nginx:1.27\n    environment:\n      DB_PASSWORD: hunter2\n";
+      const compose = base + "    networks:\n      edge: {}\nnetworks:\n  edge: {}\n";
       const name = "t-" + hostId.slice(0, 8);
       expect((await call(writer, "preview_stack_creation", { name, hostId: other, compose })).error).toBe(true);
-      expect((await call(writer, "preview_stack_creation", { name, hostId, compose: compose + "    privileged: true\n" })).error).toBe(true);
+      expect((await call(writer, "preview_stack_creation", { name, hostId, compose: base + "    privileged: true\n" })).error).toBe(true);
       const preview = await call(writer, "preview_stack_creation", { name, hostId, compose, variables: { API_TOKEN: { value: "s3cr3t", sensitive: true } } });
       expect(JSON.stringify(preview.body)).not.toMatch(/s3cr3t/);
       expect((await pool.query("SELECT 1 FROM stacks WHERE name=$1", [name])).rowCount).toBe(0);
@@ -74,7 +75,16 @@ it.skipIf(!url)("MCP Lots 04/05 : lecture filtrée, plan, application, idempoten
       const change = { kind: "environment", service: "web", set: { LOG_LEVEL: "debug" } };
       expect((await call(writer, "preview_change", { stackId, expectedRevision: 9, change })).error).toBe(true);
       expect((await call(writer, "preview_change", { stackId: randomUUID(), expectedRevision: 1, change })).error).toBe(true);
-      expect((await call(writer, "preview_change", { stackId, expectedRevision: 1, change: { kind: "compose", compose: compose + "    network_mode: host\n" } })).error).toBe(true);
+      expect((await call(writer, "preview_change", { stackId, expectedRevision: 1, change: { kind: "compose", compose: base + "    network_mode: host\n" } })).error).toBe(true);
+      const masked = await call(writer, "preview_change", { stackId, expectedRevision: 1, change: { kind: "compose", compose: "services:\n  web:\n    image: nginx\n    environment:\n      DB_PASSWORD: ***\n" } });
+      expect(masked.error).toBe(true);
+      expect(JSON.stringify(masked.body)).toContain("valeurs masquées");
+      expect((await call(writer, "preview_change", { stackId, expectedRevision: 1, change: { kind: "environment", service: "web", set: { DB_PASSWORD: "***" } } })).error).toBe(true);
+      expect((await call(writer, "preview_change", { stackId, expectedRevision: 1, change: { kind: "network", service: "web", network: "nope", set: { gw_priority: -1 } } })).error).toBe(true);
+      const net = await call(writer, "preview_change", { stackId, expectedRevision: 1, change: { kind: "network", service: "web", network: "edge", set: { gw_priority: -1 } } });
+      expect(net.error, JSON.stringify(net.body)).toBe(false);
+      expect(net.body.compose.diff.lines.join("\n")).toContain("gw_priority");
+      expect(JSON.stringify(net.body)).not.toMatch(/hunter2/);
       const p = await call(writer, "preview_change", { stackId, expectedRevision: 1, change });
       expect(JSON.stringify(p.body)).not.toMatch(/hunter2/);
       expect(p.body.compose.diff.lines.join("\n")).toContain("LOG_LEVEL");
