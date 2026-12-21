@@ -92,15 +92,16 @@ export function registerSecurityTools(c: Ctx) {
     inputSchema: { stackId: z.uuid() }, annotations: READ,
   }, ({ stackId }) => run("get_stack_image_scans", stackId, async () => {
     await c.checkStack(stackId);
-    const used = await loadUsedImages(pool, { stackId });
+    const used = (await loadUsedImages(pool, {})).filter(i => i.usedBy.some(x => x.stackId === stackId));
     const latest = await scans.latestAll();
     return { images: used.map(u => {
       const l = latest.get(`${u.imageId}|${u.platform}`);
       const state = !l ? "never" : l.attempt.status === "pending" || l.attempt.status === "running" ? l.attempt.status
         : l.attempt.status === "failed" ? "failed" : (l.attempt.total ?? 0) === 0 ? "clean" : "vulnerable";
       return { imageId: u.imageId, platform: u.platform, refs: u.refs.slice(0, 5), state,
-        services: [...new Set(u.usedBy.map(x => x.service).filter(Boolean))],
-        sharedWith: [...new Set(u.usedBy.filter(x => x.stackId && x.stackId !== stackId).map(x => x.stackName))].length,
+        services: [...new Set(u.usedBy.filter(x => x.stackId === stackId).map(x => x.service).filter(Boolean))],
+        // Seules les applications autorisées pour ce jeton sont comptées.
+        sharedWith: new Set(u.usedBy.filter(x => x.stackId && x.stackId !== stackId && c.hostAllowed(x.hostId) && (c.grant.stacks === "*" || c.grant.stacks.includes(x.stackId))).map(x => x.stackId)).size,
         attempt: scanView(l?.attempt ?? null), lastSuccess: scanView(l?.ok ?? null) };
     }) };
   }));
