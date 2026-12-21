@@ -15,7 +15,74 @@ it("applique les bornes locales même le jour du changement d’heure", () => {
   expect(local("03:00")).toBeNull();
 });
 
+it("applique une fenêtre configurable, y compris au-delà de minuit", () => {
+  const at = (time: string, window: { start: number; end: number }) => simulationDay(new Date("2026-12-01T" + time + "Z"), "UTC", window);
+  expect(at("01:30", { start: 1, end: 2 })).toBe("2026-12-01");
+  expect(at("02:00", { start: 1, end: 2 })).toBeNull();
+  expect(at("23:30", { start: 22, end: 2 })).toBe("2026-12-01");
+  expect(at("01:30", { start: 22, end: 2 })).toBe("2026-11-30");
+  expect(at("12:00", { start: 22, end: 2 })).toBeNull();
+});
+
 const url = process.env.TEST_DATABASE_URL;
+it.skipIf(!url)("exécute une campagne réelle application par application, avec délai, arrêt sur échec et rapport", async () => {
+  const admin = createPool(url!);
+  const schema = "campaign_" + randomUUID().replaceAll("-", "");
+  await admin.query("CREATE SCHEMA " + schema);
+  const isolated = new URL(url!);
+  isolated.searchParams.set("options", "-c search_path=" + schema);
+  const pool = createPool(isolated.href);
+  await migrate(pool);
+  const host = randomUUID(), ids = [randomUUID(), randomUUID(), randomUUID()];
+  const apps = ids.map(stackId => ({ stackId, kind: "managed", name: stackId, hostId: host,
+    hostPresence: "online", status: "running", services: ["web"], currentRevision: 1, deployedRevision: 1, pendingDeploy: false }));
+  const worker = new UpdateSimulations(pool, { applications: async () => apps } as unknown as ConstructorParameters<typeof UpdateSimulations>[1]);
+  const evidence = { revision: 1, reference: "snap-001", backupAt: new Date(Date.now() - 60000).toISOString(), restoredAt: new Date().toISOString(), compatible: true as const };
+  const user = randomUUID();
+  const launcher = vi.fn(async (stackId: string, plan: string) => {
+    await pool.query(`INSERT INTO update_rollouts(plan_id,stack_id,host_id,source_revision,target_revision,target_digest,status)
+      VALUES ($1,$2,$3,1,2,'x','deploying')`, [plan, stackId, host]);
+  });
+  vi.spyOn(worker, "preview").mockResolvedValue({ decision: "requires_approval", blockers: [], changes: [] } as never);
+  vi.spyOn(worker, "prepare").mockResolvedValue({ revision: 2 } as never);
+  worker.setLauncher(launcher as never);
+  const rollout = async (stack: string, status: string, age = 0) => pool.query(
+    "UPDATE update_rollouts SET status=$2,updated_at=now()-$3*interval '1 second' WHERE stack_id=$1", [stack, status, age]);
+  try {
+    await pool.query("INSERT INTO hosts(id,name,secret_hash) VALUES ($1,'campaign','x')", [host]);
+    for (const id of ids) await pool.query("INSERT INTO stacks(id,host_id,name,current_revision,deployed_revision) VALUES ($1,$2,$1::uuid::text,1,1)", [id, host]);
+    const { campaign } = await worker.enqueue(ids, "admin", true, null, { user, evidence, delaySeconds: 600 });
+    await worker.tick();
+    expect(launcher).toHaveBeenCalledTimes(1);
+    expect(launcher.mock.calls[0]![0]).toBe(ids[0]);
+    await worker.tick();
+    expect(launcher).toHaveBeenCalledTimes(1);
+    expect((await worker.campaignReport(campaign)).status).toBe("running");
+    await rollout(ids[0]!, "succeeded");
+    await worker.tick();
+    expect(launcher).toHaveBeenCalledTimes(1);
+    await rollout(ids[0]!, "succeeded", 700);
+    await worker.tick();
+    expect(launcher).toHaveBeenCalledTimes(2);
+    expect(launcher.mock.calls[1]![0]).toBe(ids[1]);
+    await rollout(ids[1]!, "attention");
+    await worker.tick();
+    expect(launcher).toHaveBeenCalledTimes(2);
+    const report = await worker.campaignReport(campaign);
+    expect(report).toMatchObject({ status: "failed", summary: { total: 3, succeeded: 1, failed: 1, cancelled: 1 },
+      applications: [{ outcome: "succeeded" }, { outcome: "failed" }, { outcome: "cancelled", note: "deployment_failed" }] });
+    expect(JSON.stringify(report)).not.toContain("snap-001");
+    const stopped = await worker.enqueue([ids[2]!], "admin", true, null, { user, evidence, delaySeconds: 0 });
+    launcher.mockRejectedValueOnce(Object.assign(Error(), { code: "git_pending" }));
+    await rollout(ids[1]!, "restored");
+    await worker.tick();
+    expect(await worker.campaignReport(stopped.campaign)).toMatchObject({ status: "failed", applications: [{ outcome: "failed", note: "git_pending" }] });
+  } finally {
+    await pool.end();
+    await admin.query("DROP SCHEMA " + schema + " CASCADE");
+    await admin.end();
+  }
+}, 30000);
 it.skipIf(!url)("reprend sans double traitement, arrête, annule et respecte les pauses", async () => {
   const admin = createPool(url!);
   const schema = "simulation_" + randomUUID().replaceAll("-", "");

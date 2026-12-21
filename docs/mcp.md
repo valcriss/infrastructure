@@ -40,6 +40,7 @@ Les listes d'UUID limitent l'accès. Une liste vide refuse tout. La valeur JSON 
 | set_version_rule, set_ignored_tag | ImageWatcher | opérateur, infra:updates | changer la sélection de tags sans modifier le mode de la stack |
 | simulate_updates, cancel_update_simulation | UpdateSimulations | opérateur, infra:updates | vérifier toutes les cibles, annulation par le demandeur |
 | get_update_history | UpdateSimulations | lecteur, infra:read | rapports par application autorisée, filtre facultatif par campagne |
+| get_update_campaign | UpdateSimulations | lecteur, infra:read | rapport consolidé d'une campagne, limité aux applications visibles, sans référence de sauvegarde |
 | list_update_exceptions | listExceptions | lecteur, infra:read | exceptions et pauses actives filtrées par hôte et application, sans motif |
 | get_update_policy, set_update_policy | readPolicy, savePolicy | lecture puis opérateur et infra:updates pour modifier | exception par application, aucune exception par service |
 | À faire · remédiation | remediation-routes | opérateur ou administrateur selon action, infra:updates | contrôle par application |
@@ -72,7 +73,11 @@ La migration 036 conserve la progression du déploiement et du retour. Les POST 
 
 La migration 034 ajoute le digest aux candidats. La migration 035 crée la file PostgreSQL et l’historique des simulations. Le worker traite une application à la fois avec un verrou PostgreSQL, toutes les 15 secondes. Les tâches en attente survivent au redémarrage.
 
-Définir `UPDATE_SIMULATION_TIMEZONE=Europe/Paris` pour ouvrir la fenêtre quotidienne de 3 h inclus à 5 h exclues. Une valeur vide désactive les nouvelles campagnes quotidiennes. Les simulations demandées manuellement restent disponibles. Les campagnes quotidiennes vérifient les registres et lisent les scans existants. Elles excluent le mode manuel, les projets de la console, les applications non déployées et les stacks entretenues par la console. Une pause empêche le traitement de la cible. Aucun déclenchement de scan ou de déploiement automatique n’est activé.
+Définir `UPDATE_SIMULATION_TIMEZONE=Europe/Paris` pour ouvrir la fenêtre quotidienne, par défaut de 3 h inclus à 5 h exclues. `UPDATE_WINDOW_START_HOUR` et `UPDATE_WINDOW_END_HOUR` (0 à 23, différents, la fenêtre peut franchir minuit) la modifient. `UPDATE_PUBLICATION_DELAY_HOURS` (48 par défaut) fixe l’âge minimal d’une image cible. Une valeur vide désactive les nouvelles campagnes quotidiennes. Les simulations demandées manuellement restent disponibles. Les campagnes quotidiennes vérifient les registres et lisent les scans existants. Elles excluent le mode manuel, les projets de la console, les applications non déployées et les stacks entretenues par la console. Une pause empêche le traitement de la cible. Aucun déclenchement de scan ou de déploiement automatique n’est activé.
+
+## Campagne réelle supervisée
+
+`POST /api/v1/updates/campaigns` (session administrateur, jamais le MCP ni le planificateur) reçoit `stackIds`, `stopOnBlock`, `delaySeconds` (0 à 86 400) et une attestation de sauvegarde et de restauration de moins de 24 h. La migration 037 les conserve. Une seule application avance à la fois : simulation, préparation de la révision, déploiement supervisé, puis attente du délai après un succès stable. Le premier échec ou retour arrière annule les applications restantes (`deployment_failed`). Un blocage les annule aussi si `stopOnBlock` est vrai. Les changements autres que patch ou digest sont bloqués (`restore_unverified`) si l’attestation expire avant leur tour. `GET /api/v1/updates/campaigns/{campaign}` ou `get_update_campaign` donne le rapport consolidé. Le nettoyage d’un hôte est refusé tant qu’un déploiement supervisé est en cours ou en attente de décision, afin de conserver les images de retour.
 
 ## Recette
 

@@ -1,5 +1,4 @@
 import { editServiceImageTag, listComposeServices, type Container } from "@infra/shared";
-import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import { readPolicy } from "./automation.js";
 import type { Application } from "./applications.js";
@@ -13,13 +12,8 @@ import { resolveRollback } from "./update-preflight.js";
 import type { RegistryClient } from "./registry.js";
 import { selfProjects } from "./display.js";
 
-export const RecoveryEvidence = z.strictObject({
-  revision: z.number().int().positive(),
-  reference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/),
-  backupAt: z.iso.datetime(), restoredAt: z.iso.datetime(),
-  compatible: z.literal(true),
-});
-type Evidence = z.infer<typeof RecoveryEvidence>;
+import { RecoveryEvidence, verifyEvidence, type Evidence } from "./update-evidence.js";
+export { RecoveryEvidence };
 type Target = { service: string; currentRef: string; currentTag: string; platform: string; configDigest: string;
   rollback: { manifestDigest: string; imageId: string } };
 type Row = {
@@ -43,11 +37,6 @@ function targets(report: Report): Target[] {
         !sha.test(target.configDigest) || !target.currentRef || !target.currentTag) throw stale();
     return target;
   });
-}
-function verifyEvidence(e: Evidence) {
-  const now = Date.now(), backup = Date.parse(e.backupAt), restored = Date.parse(e.restoredAt);
-  if (backup > restored || restored > now || now - backup > 24 * 3600_000)
-    throw new HttpError(409, "backup_expired", "Attester une sauvegarde de moins de 24 h et sa restauration de test.");
 }
 const interval = 300_000;
 

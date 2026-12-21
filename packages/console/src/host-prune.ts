@@ -247,6 +247,11 @@ export class PruneService {
       [hostId],
     );
     if ((busy.rowCount ?? 0) > 0) throw new HttpError(409, "operation_in_progress", "Un déploiement est en cours sur cet hôte : attendez sa fin avant de nettoyer.");
+    // L'image précédente n'est plus utilisée après la mise à jour : la conserver tant que le retour reste possible.
+    const rollback = await this.pool.query(
+      `SELECT 1 FROM update_rollouts WHERE host_id = $1 AND (status IN ('deploying','observing','returning','checking_return')
+        OR (status = 'attention' AND updated_at > now() - interval '24 hours')) LIMIT 1`, [hostId]);
+    if ((rollback.rowCount ?? 0) > 0) throw new HttpError(409, "rollback_images_required", "Une mise à jour supervisée est en cours ou en attente de décision : les images de retour doivent être conservées.");
 
     const id = randomUUID();
     const targets: PruneMessage["targets"] = {

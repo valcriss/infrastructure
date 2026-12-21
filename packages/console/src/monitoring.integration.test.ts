@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION, type Container, type RunMessage } from "@infra/shared";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -429,6 +429,15 @@ describe.skipIf(!url)("supervision (intégration)", () => {
     expect((await call("POST", `/api/v1/hosts/${hostId}/prune`, body)).json.error.code).toBe("confirmation_required");
     expect((await call("POST", `/api/v1/hosts/${hostId}/prune`, { ...body, confirmHostName: "autre" })).json.error.code).toBe("confirmation_required");
     expect((await call("POST", `/api/v1/hosts/${hostId}/prune`, { options: {} })).json.error.code).toBe("nothing_to_prune");
+    expect(received.filter((m) => m.type === "prune")).toHaveLength(0);
+
+    // Les images de retour d'une mise à jour supervisée doivent survivre au nettoyage.
+    const [stackId, planId] = [randomUUID(), randomUUID()];
+    await pool.query("INSERT INTO stacks(id,host_id,name,current_revision,deployed_revision) VALUES ($1,$2,'rollback-guard',1,1)", [stackId, hostId]);
+    await pool.query("INSERT INTO update_simulations(id,campaign,position,stack_id,requested_by,stop_on_block,status) VALUES ($1,$2,1,$3,'test',true,'completed')", [planId, randomUUID(), stackId]);
+    await pool.query("INSERT INTO update_rollouts(plan_id,stack_id,host_id,source_revision,target_revision,target_digest,status) VALUES ($1,$2,$3,1,2,'x','observing')", [planId, stackId, hostId]);
+    expect((await call("POST", `/api/v1/hosts/${hostId}/prune`, { ...body, confirmHostName: hostName })).json.error.code).toBe("rollback_images_required");
+    await pool.query("DELETE FROM stacks WHERE id = $1", [stackId]);
     expect(received.filter((m) => m.type === "prune")).toHaveLength(0);
 
     const started = await call("POST", `/api/v1/hosts/${hostId}/prune`, { ...body, confirmHostName: hostName });

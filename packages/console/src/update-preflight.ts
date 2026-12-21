@@ -97,6 +97,7 @@ export interface PreflightInput {
   candidates: CandidateRow[];
   registry: Registry;
   scans: Scans;
+  minAgeHours?: number;
 }
 
 export async function preflight(plan: ReturnType<typeof previewUpdates>, input: PreflightInput, now = Date.now()) {
@@ -136,7 +137,7 @@ export async function preflight(plan: ReturnType<typeof previewUpdates>, input: 
     }
     if (change.type === "digest" && change.targetDigest !== (target.indexDigest ?? target.manifestDigest)) block("tag_moved");
     const created = await registry.configCreated(parsed, target.configDigest).catch(() => null);
-    if (!created || now - created < 48 * hour) block("image_age_unverified");
+    if (!created || now - created < (input.minAgeHours ?? 48) * hour) block("image_age_unverified");
     const candidate = candidates.find(c => c.stackId === stackId && c.hostId === user.hostId && c.service === service
       && c.baseRef === user.ref && c.ref === target.ref);
     const bound = candidate?.status === "succeeded" && candidate.manifestDigest === target.manifestDigest

@@ -40,6 +40,9 @@ services:
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-}
       MCP_CONFIG: ${MCP_CONFIG:-}
       UPDATE_SIMULATION_TIMEZONE: ${UPDATE_SIMULATION_TIMEZONE:-}
+      UPDATE_WINDOW_START_HOUR: ${UPDATE_WINDOW_START_HOUR:-}
+      UPDATE_WINDOW_END_HOUR: ${UPDATE_WINDOW_END_HOUR:-}
+      UPDATE_PUBLICATION_DELAY_HOURS: ${UPDATE_PUBLICATION_DELAY_HOURS:-}
       # Autorité de certification d'un serveur Git interne (optionnel) : fichier monté dans le conteneur.
       GIT_CA_FILE: ${GIT_CA_FILE:-}
       # Supervision : période de collecte des métriques (s) et rétention (jours).

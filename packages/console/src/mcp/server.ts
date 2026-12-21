@@ -166,6 +166,16 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
         await checkStack(stackId);
         return services.simulations.history(stackId, limit, campaign);
       }));
+      server.registerTool("get_update_campaign", {
+        description: "Rapport consolidé d'une campagne, limité aux applications visibles. Le lancement réel reste réservé au Web.",
+        inputSchema: { campaign: z.uuid() }, annotations: { readOnlyHint: true },
+      }, ({ campaign }) => run("get_update_campaign", campaign, async () => {
+        const report = await services.simulations.campaignReport(campaign);
+        const allowed = new Set((await visible()).map(a => a.stackId));
+        const applications = report.applications.filter(a => allowed.has(a.stackId));
+        if (!applications.length) throw Error();
+        return { campaign, status: report.status, applications: applications.map(({ stackId, ...a }) => ({ stackId, ...a })) };
+      }));
       server.registerTool("compare_versions", {
         description: "Résultats Trivy des candidats et des images actuellement utilisées. Un résultat absent reste inconnu.",
         inputSchema: stackInput, annotations: { readOnlyHint: true },
