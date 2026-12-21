@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UpdateSimulations from "../../components/UpdateSimulations.vue";
+import AutomationPolicyCard from "../../components/AutomationPolicyCard.vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import ToolsMenu, { type ToolItem } from "../../components/ToolsMenu.vue";
 import TrackingRuleDialog from "../../components/TrackingRuleDialog.vue";
@@ -135,6 +137,8 @@ onBeforeUnmount(() => window.clearInterval(timer));
 
 <template>
   <div class="space-y-6">
+    <AutomationPolicyCard :key="stack.id" :stack-id="stack.id" />
+    <UpdateSimulations :key="'plans-' + stack.id" :stack-id="stack.id" :revision="stack.currentRevision" @changed="emit('changed')" />
     <div class="flex flex-wrap items-center gap-3 text-sm">
       <button :disabled="stack.hostPresence === 'offline'" class="rounded bg-blue-600 px-3 py-2 text-white hover:bg-blue-700 disabled:opacity-50" @click="act('scans', 'Scans demandés.')">Scanner les images</button>
       <button class="rounded border border-slate-300 px-3 py-2 hover:bg-slate-100" @click="act('image-checks', 'Vérification lancée.')">Vérifier les mises à jour</button>

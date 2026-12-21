@@ -103,6 +103,12 @@ describe.skipIf(!url)("utilisateurs, rôles et deuxième facteur (intégration)"
   it("applique les rôles : lecteur, opérateur, administrateur", async () => {
     const viewer = await newUser("viewer@example.com", "viewer");
     const operator = await newUser("operator@example.com", "operator");
+    for (const action of ["launch", "restore"]) {
+      const path = "/api/v1/stacks/11111111-1111-4111-8111-111111111111/simulations/22222222-2222-4222-8222-222222222222/" + action;
+      expect((await call("POST", path, { body: {} })).status).toBe(401);
+      for (const u of [viewer, operator]) expect((await call("POST", path, { cookie: u.cookie, body: {} })).status).toBe(403);
+      expect((await call("POST", path, { cookie: admin, body: {} })).status).toBe(400);
+    }
     // Lecture : tous.
     for (const u of [viewer, operator]) expect((await call("GET", "/api/v1/stacks", { cookie: u.cookie })).status).toBe(200);
     // Écriture d'application : opérateur oui, lecteur non (la validation vient après le contrôle de droits).

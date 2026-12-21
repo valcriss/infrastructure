@@ -378,10 +378,11 @@ export class BackupService implements BackupStatusProvider {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const cs = await client.query<{ config_revision: string; installation_id: string }>("SELECT config_revision, installation_id FROM config_state");
       const hosts = await client.query<{ id: string; name: string }>("SELECT id, name FROM hosts WHERE revoked_at IS NULL ORDER BY id");
-      const stacks = await client.query<{ id: string; name: string; host_id: string; description: string; current_revision: number }>(
-        "SELECT id, name, host_id, description, current_revision FROM stacks ORDER BY id",
+      const stacks = await client.query<{ id: string; name: string; host_id: string; description: string; current_revision: number; automation: SnapshotInput["stacks"][number]["automation"] }>(
+        "SELECT id, name, host_id, description, current_revision, jsonb_build_object('mode',automation_mode,'pause',automation_pause) AS automation FROM stacks ORDER BY id",
       );
       const out: SnapshotInput = {
+        automation: (await client.query("SELECT mode,pause FROM update_automation")).rows[0],
         installationId: cs.rows[0]?.installation_id ?? "",
         configRevision: Number(cs.rows[0]?.config_revision ?? 0),
         hosts: hosts.rows,
@@ -406,6 +407,7 @@ export class BackupService implements BackupStatusProvider {
             sensitiveFiles: rev.sensitiveFiles,
             composeSensitive: rev.composeSensitive,
           },
+          automation: s.automation,
           updatePolicies: Object.fromEntries(
             policyRows.rows.filter((p) => p.stack_id === s.id).map((p) => [p.service, { policy: p.policy as PolicySpec["policy"], pattern: p.pattern }]),
           ),
@@ -622,6 +624,7 @@ export class BackupService implements BackupStatusProvider {
     const client = await this.deps.pool.connect();
     try {
       await client.query("BEGIN");
+      if (parsed.automation) await client.query("SELECT id FROM update_automation FOR UPDATE");
       await client.query("LOCK TABLE stacks IN SHARE ROW EXCLUSIVE MODE");
 
       const hosts = (await client.query<{ id: string }>("SELECT id FROM hosts WHERE revoked_at IS NULL")).rows.map((h) => h.id);
@@ -647,6 +650,10 @@ export class BackupService implements BackupStatusProvider {
         throw new HttpError(409, "restore_conflicts", "Des stacks existent déjà : choisissez explicitement celles à remplacer.", { conflicts });
       }
 
+      // Ne pas modifier le plafond d'autres applications en important une sauvegarde.
+      if (parsed.automation && existing.length === 0) {
+        await client.query("UPDATE update_automation SET mode=$1,pause=$2", [parsed.automation.mode, parsed.automation.pause]);
+      }
       let created = 0;
       let replaced = 0;
       for (const st of parsed.stacks) {
@@ -679,6 +686,8 @@ export class BackupService implements BackupStatusProvider {
           created++;
         }
         // Règles de suivi des versions : restaurées avec la stack (remplacent celles du même service).
+        if (st.automation) await client.query("UPDATE stacks SET automation_mode=$2,automation_pause=$3 WHERE id=$1",
+          [st.id, st.automation.mode, st.automation.pause]);
         for (const [service, p] of Object.entries(st.updatePolicies)) {
           await client.query(
             `INSERT INTO image_policies (stack_id, service, policy, pattern) VALUES ($1, $2, $3, $4)

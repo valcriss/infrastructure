@@ -12,6 +12,7 @@ import { Decrypter, Encrypter, armor } from "age-encryption";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
+import { GlobalPolicy, StackPolicy } from "./automation.js";
 import { z } from "zod";
 import { POLICIES, validatePattern, type UpdatePolicy } from "./image-tags.js";
 import type { RevisionContent, VariableMap } from "./stacks.js";
@@ -81,9 +82,11 @@ export interface SnapshotStack {
   content: RevisionContent;
   /** Règles de suivi des versions d'images, par service (cf. project.md §12 : « règles de suivi »). */
   updatePolicies?: Record<string, PolicySpec>;
+  automation?: z.infer<typeof StackPolicy>;
 }
 
 export interface SnapshotInput {
+  automation?: z.infer<typeof GlobalPolicy>;
   installationId: string;
   configRevision: number;
   hosts: { id: string; name: string }[];
@@ -129,7 +132,7 @@ export class SecretEncryptor {
 export async function buildSnapshot(input: SnapshotInput, enc: SecretEncryptor): Promise<Map<string, string>> {
   const files = new Map<string, string>();
   files.set("manifest.yaml", yaml({ formatVersion: FORMAT_VERSION, installationId: input.installationId, configRevision: input.configRevision }));
-  files.set("settings/config.yaml", yaml({}));
+  files.set("settings/config.yaml", yaml(input.automation ? { automation: input.automation } : {}));
   files.set(
     "environments/default.yaml",
     yaml({ id: "default", type: "standalone", hosts: [...input.hosts].sort((a, b) => a.id.localeCompare(b.id)) }),
@@ -149,6 +152,7 @@ export async function buildSnapshot(input: SnapshotInput, enc: SecretEncryptor):
         sourceRevision: s.revision,
         ...(c.composeSensitive ? { composeEncrypted: true } : {}),
         ...(c.sensitiveFiles.length > 0 ? { sensitiveFiles: [...c.sensitiveFiles].sort() } : {}),
+        ...(s.automation ? { automation: s.automation } : {}),
         ...(sensitiveVars.length > 0 ? { sensitiveVariables: sensitiveVars.map(([n]) => n).sort() } : {}),
         ...(s.updatePolicies && Object.keys(s.updatePolicies).length > 0
           ? { updatePolicies: Object.fromEntries(Object.entries(s.updatePolicies).sort(([a], [b]) => a.localeCompare(b))) }
@@ -234,6 +238,7 @@ const StackMeta = z
     sourceRevision: z.number().int().min(1),
     composeEncrypted: z.boolean().optional(),
     sensitiveFiles: z.array(z.string()).max(MAX_FILE_COUNT).optional(),
+    automation: StackPolicy.optional(),
     sensitiveVariables: z.array(z.string()).max(MAX_VARIABLES).optional(),
     updatePolicies: z
       .record(
@@ -253,9 +258,11 @@ export interface ParsedStack {
   sourceRevision: number;
   content: RevisionContent;
   updatePolicies: Record<string, PolicySpec>;
+  automation?: z.infer<typeof StackPolicy>;
 }
 
 export interface ParsedBackup {
+  automation?: z.infer<typeof GlobalPolicy>;
   installationId: string;
   configRevision: number;
   hosts: { id: string; name: string }[];
@@ -410,6 +417,7 @@ export async function parseSnapshot(files: Map<string, string>, identity: string
 
     stacks.push({
       id,
+      automation: meta.automation,
       updatePolicies,
       name: meta.name,
       hostId: meta.hostId,
@@ -425,5 +433,7 @@ export async function parseSnapshot(files: Map<string, string>, identity: string
     nameSeen.add(s.name);
   }
 
-  return { installationId: manifest.installationId, configRevision: manifest.configRevision, hosts: env.hosts, stacks, hasSecrets };
+  const path = "settings/config.yaml";
+  const settings = files.has(path) ? check(path, z.object({ automation: GlobalPolicy.optional() }), parseYaml(path, get(path))) : {};
+  return { installationId: manifest.installationId, configRevision: manifest.configRevision, hosts: env.hosts, stacks, hasSecrets, automation: settings.automation };
 }

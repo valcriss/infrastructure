@@ -152,6 +152,8 @@ describe.skipIf(!url)("sauvegarde Git et restauration (intégration)", () => {
     expect(s1.status).toBe(201);
     expect(s1.json.backup.status).toBe("pending"); // configuré : le push est asynchrone
     const id1 = s1.json.id as string;
+    expect((await call(A, "PUT", "/api/v1/settings/automation", { mode: "semi", pause: null })).status).toBe(200);
+    expect((await call(A, "PUT", `/api/v1/stacks/${id1}/automation`, { mode: "manual", pause: null })).status).toBe(200);
     await call(A, "PUT", `/api/v1/stacks/${id1}/files/conf/app.conf`, { expectedRevision: 1, content: "x=1" });
     await call(A, "PUT", `/api/v1/stacks/${id1}/files/tls/key.pem`, { expectedRevision: 2, content: "-----BEGIN PRIVATE KEY-----", sensitive: true });
     // Règle de suivi des versions : sauvegardée avec la stack (stack.yaml), pas dans les secrets.
@@ -300,6 +302,9 @@ describe.skipIf(!url)("sauvegarde Git et restauration (intégration)", () => {
     // Configuration restaurée, rien n'est déployé ni lancé.
     const stacks = (await call(B, "GET", "/api/v1/stacks")).json.stacks as any[];
     expect(stacks.map((s) => s.name).sort()).toEqual(["app1", "chiffre"]);
+    const restoredId = stacks.find(s => s.name === "app1").id;
+    expect((await call(B, "GET", `/api/v1/stacks/${restoredId}/automation`)).json)
+      .toMatchObject({ global: "semi", override: "manual", effective: "manual" });
     for (const s of stacks) expect(s).toMatchObject({ deployedRevision: null, hostId: hostB, currentRevision: 1 });
     expect((await pool.query("SELECT count(*)::int AS n FROM operations")).rows[0].n).toBe(0);
     expect((await pool.query("SELECT bool_and(adopt_pending) AS a FROM stacks")).rows[0].a).toBe(true);

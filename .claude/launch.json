@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "web-dev",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set CONSOLE_DEV_URL=http://localhost:18080&& npm run dev -w @infra/web -- --port 5173 --host 127.0.0.1"],
+      "port": 5173
+    }
+  ]
+}

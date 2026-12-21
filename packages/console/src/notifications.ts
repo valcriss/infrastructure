@@ -7,7 +7,7 @@ import { HttpError } from "./http-error.js";
 import type { SecretBox } from "./secretbox.js";
 
 /** Événements notifiables (tous optionnels). */
-export const EVENT_TYPES = ["remediation.ready", "remediation.failed", "remediation.auto_paused", "registry.gc_failed"] as const;
+export const EVENT_TYPES = ["remediation.ready", "remediation.failed", "remediation.auto_paused", "registry.gc_failed", "updates.finished"] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 export interface NotifyEvent {
@@ -36,7 +36,7 @@ export interface NotificationSettings {
 export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   enabled: false,
   baseUrl: null,
-  events: { "remediation.ready": true, "remediation.failed": true, "remediation.auto_paused": true, "registry.gc_failed": true },
+  events: { "remediation.ready": true, "remediation.failed": true, "remediation.auto_paused": true, "registry.gc_failed": true, "updates.finished": false },
   allowPrivate: false,
   maxPerHour: 20,
 };

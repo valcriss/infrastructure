@@ -1,4 +1,7 @@
 import cookie from "@fastify/cookie";
+import { RecoveryEvidence, Rollouts } from "./update-rollouts.js";
+import { UpdateSimulations } from "./update-simulations.js";
+import { registerMcp } from "./mcp/server.js";
 import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import {
@@ -97,6 +100,8 @@ export interface SetupState {
 }
 
 export interface BuiltApp {
+  simulations: UpdateSimulations;
+  rollouts: Rollouts;
   app: FastifyInstance;
   setup: SetupState;
   gateway: AgentGateway;
@@ -589,6 +594,37 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
   registerCandidateRoutes(app, { pool, auth, candidates, scans, watcher, registryClient });
   registerTerminalRoutes(app, { pool, auth, service: terminals, hasFactor: async (id) => ((await pool.query("SELECT 1 FROM passkeys WHERE user_id = $1", [id])).rowCount ?? 0) > 0 });
   registerBackupRoutes(app, { backup, session: auth, apiAuth });
+  const applications = () => listApplications({ pool, metrics, scans, watcher, isOnline: (id) => gateway.isOnline(id) });
+  const simulations = new UpdateSimulations(pool, { applications, registry: registryClient, watcher, candidates,
+    scans, backup: () => backup.status() }, config.simulationTimezone);
+  app.addHook("onClose", async () => simulations.close());
+  const rollouts = new Rollouts(pool, { applications, simulations, ops, registry: registryClient,
+    online: id => gateway.isOnline(id), notify: event => notifier.notify(event) });
+  app.addHook("onClose", async () => rollouts.close());
+  const simulationParams = z.object({ id: z.uuid() });
+  for (const action of ["launch", "restore"] as const) {
+    app.post(`/api/v1/stacks/:id/simulations/:plan/${action}`, { preHandler: auth }, async (req, reply) => {
+      if (req.user?.role !== "admin") throw new HttpError(403, "forbidden", "Administrateur requis");
+      const { id, plan } = simulationParams.extend({ plan: z.uuid() }).parse(req.params);
+      return reply.code(202).send(await rollouts[action](id, plan, RecoveryEvidence.parse(req.body), req.user.id, req.actor));
+    });
+  }
+  app.get("/api/v1/stacks/:id/simulations", { preHandler: apiAuth }, req =>
+    simulations.history(simulationParams.parse(req.params).id, 5));
+  app.post("/api/v1/stacks/:id/simulations", { preHandler: auth }, async (req, reply) => {
+    const { id } = simulationParams.parse(req.params);
+    if (!(await pool.query("SELECT 1 FROM stacks WHERE id=$1", [id])).rowCount) throw new HttpError(404, "not_found", "Application introuvable");
+    return reply.code(202).send(await simulations.enqueue([id], req.actor, true));
+  });
+  app.post("/api/v1/stacks/:id/simulations/:plan/prepare", { preHandler: auth }, req => {
+    const { id, plan } = simulationParams.extend({ plan: z.uuid() }).parse(req.params);
+    return simulations.prepare(id, plan, req.actor);
+  });
+  app.post("/api/v1/stacks/:id/simulations/:plan/scan/:service", { preHandler: auth }, req => {
+    const { id, plan, service } = simulationParams.extend({ plan: z.uuid(), service: z.string().min(1).max(128) }).parse(req.params);
+    return simulations.scanFromPlan(id, plan, service, req.actor);
+  });
+  if (config.mcpConfig) registerMcp(app, config.mcpConfig, pool, applications, { watcher, candidates, scans, ops, simulations });
 
   app.get("/agent/ws", { websocket: true }, (socket) => gateway.handle(socket));
 
@@ -604,5 +640,5 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
     });
   }
 
-  return { app, setup, gateway, ops, backup, metrics, scans, remediation, notifier, retention, candidates, pruning, watcher, observedWatcher, storage, routes };
+  return { app, setup, gateway, ops, backup, metrics, scans, remediation, notifier, retention, candidates, pruning, watcher, observedWatcher, storage, routes, simulations, rollouts };
 }

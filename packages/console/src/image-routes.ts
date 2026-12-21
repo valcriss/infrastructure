@@ -1,3 +1,4 @@
+import { GlobalPolicy, StackPolicy, listExceptions, readPolicy, savePolicy } from "./automation.js";
 import { SEVERITIES, type Severity } from "@infra/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -372,6 +373,16 @@ export function registerImageRoutes(
   });
 
   // --- Paramètres et registres ------------------------------------------------------------------
+
+  const automationId = z.object({ id: z.uuid() });
+  app.get("/api/v1/settings/automation/exceptions", { preHandler: session }, () => listExceptions(pool));
+  app.get("/api/v1/settings/automation", { preHandler: apiAuth }, () => readPolicy(pool, null));
+  app.put("/api/v1/settings/automation", { preHandler: session }, req =>
+    savePolicy(pool, null, GlobalPolicy.parse(req.body), req.actor));
+  app.get("/api/v1/stacks/:id/automation", { preHandler: apiAuth }, req =>
+    readPolicy(pool, automationId.parse(req.params).id));
+  app.put("/api/v1/stacks/:id/automation", { preHandler: session }, req =>
+    savePolicy(pool, automationId.parse(req.params).id, StackPolicy.parse(req.body), req.actor));
 
   app.get("/api/v1/settings/security", { preHandler: apiAuth }, async () => getSecuritySettings(pool));
   app.put("/api/v1/settings/security", { preHandler: session }, async (request) => {

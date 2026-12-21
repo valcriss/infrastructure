@@ -14,7 +14,7 @@ export const NotificationBody = z.object({
   url: z.string().max(500).optional(),
   /** Origine de la console, pour les liens des messages. */
   baseUrl: z.string().max(200).nullable().optional(),
-  events: Events,
+  events: Events.extend({ "updates.finished": z.boolean().default(false) }),
   allowPrivate: z.boolean(),
   maxPerHour: z.number().int().min(1).max(200),
 });

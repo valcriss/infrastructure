@@ -6,7 +6,7 @@ import CopyButton from "./CopyButton.vue";
 import PanelCard from "./PanelCard.vue";
 
 // Notifications par webhook HTTPS : désactivées par défaut ; adresse et secret chiffrés, jamais renvoyés par l'API.
-type EventType = "remediation.ready" | "remediation.failed" | "remediation.auto_paused" | "registry.gc_failed";
+type EventType = "remediation.ready" | "remediation.failed" | "remediation.auto_paused" | "registry.gc_failed" | "updates.finished";
 interface View {
   enabled: boolean;
   baseUrl: string | null;
@@ -25,12 +25,13 @@ const EVENT_LABELS: Record<EventType, string> = {
   "remediation.failed": "Correctif refusé ou en échec",
   "remediation.auto_paused": "Préparation automatique en pause (échecs répétés)",
   "registry.gc_failed": "Ramasse-miettes du registre en échec",
+  "updates.finished": "Résultat des déploiements supervisés et retours arrière",
 };
 const STATUS_LABEL = { sent: "envoyé", failed: "échec", skipped: "ignoré (plafond)" } as const;
 
 const session = useSession();
 const loaded = ref<Loaded | null>(null);
-const form = reactive({ enabled: false, url: "", baseUrl: "", allowPrivate: false, maxPerHour: 20, events: { "remediation.ready": true, "remediation.failed": true, "remediation.auto_paused": true, "registry.gc_failed": true } as Record<EventType, boolean> });
+const form = reactive({ enabled: false, url: "", baseUrl: "", allowPrivate: false, maxPerHour: 20, events: { "remediation.ready": true, "remediation.failed": true, "remediation.auto_paused": true, "registry.gc_failed": true, "updates.finished": false } as Record<EventType, boolean> });
 const secret = ref("");
 const error = ref("");
 const info = ref("");

@@ -13,7 +13,7 @@ import { SecretBox } from "./secretbox.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const sha = (c: string): string => `sha256:${c.repeat(64)}`;
-const ALL_ON: Record<EventType, boolean> = { "remediation.ready": true, "remediation.failed": true, "remediation.auto_paused": true, "registry.gc_failed": true };
+const ALL_ON: Record<EventType, boolean> = { "remediation.ready": true, "remediation.failed": true, "remediation.auto_paused": true, "registry.gc_failed": true, "updates.finished": true };
 
 describe("adresses refusées", () => {
   it("reconnaît les adresses privées, locales et non routables (IPv4, IPv6, IPv4 mappée)", () => {
@@ -140,6 +140,20 @@ describe.skipIf(!url)("notifications (intégration)", () => {
     await pool.query("DELETE FROM app_settings WHERE key = 'notifications'");
     await pool.query("DELETE FROM notification_deliveries");
     await pool.query("DELETE FROM remediation_jobs");
+  });
+
+  it("n’envoie un résultat supervisé que si son événement est activé", async () => {
+    const n = notifier();
+    expect((await n.view()).events["updates.finished"]).toBe(false);
+    await n.update(settings({ events: { ...ALL_ON, "updates.finished": false } }), "boss");
+    n.notify(event("updates.finished"));
+    await n.drain();
+    expect(sent).toHaveLength(0);
+    await n.update(settings(), "boss");
+    n.notify(event("updates.finished"));
+    await n.drain();
+    expect(sent).toHaveLength(1);
+    expect((await deliveries()).at(-1)).toMatchObject({ event: "updates.finished", status: "sent" });
   });
 
   it("est désactivée par défaut : rien n'est envoyé", async () => {

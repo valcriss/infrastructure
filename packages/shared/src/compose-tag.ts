@@ -5,7 +5,9 @@ import { ComposeEditError, detectStyle } from "./compose-edit.js";
  * Change l'étiquette de l'image d'un service (`ghost:bookworm` → `ghost:6.75-alpine`) en conservant le reste du
  * document. Refuse une image paramétrée (variables), épinglée par digest ou sans « image » simple.
  */
-export function editServiceImageTag(text: string, service: string, tag: string): { compose: string; from: string; to: string } {
+export function editServiceImageTag(text: string, service: string, tag: string, manifestDigest?: string): { compose: string; from: string; to: string } {
+  if (manifestDigest !== undefined && !/^sha256:[0-9a-f]{64}$/.test(manifestDigest))
+    throw new ComposeEditError("unsupported_structure", "Digest de manifeste invalide.");
   if (!/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/.test(tag)) throw new ComposeEditError("unsupported_structure", "Étiquette invalide.");
   const doc = parseDocument(text, { uniqueKeys: true });
   if (doc.errors.length > 0) throw new ComposeEditError("unsupported_structure", "Le Compose actuel n'est pas un YAML valide.");
@@ -24,7 +26,9 @@ export function editServiceImageTag(text: string, service: string, tag: string):
   if (from.includes("@")) throw new ComposeEditError("unsupported_structure", "L'image est épinglée par digest : modifiez-la à la main.");
   const lastSlash = from.lastIndexOf("/");
   const colon = from.indexOf(":", lastSlash + 1);
-  const to = `${colon === -1 ? from : from.slice(0, colon)}:${tag}`;
+  if (manifestDigest && (image.anchor || svc.anchor || services.anchor))
+    throw new ComposeEditError("unsupported_structure", "Une ancre YAML pourrait modifier plusieurs services.");
+  const to = `${colon === -1 ? from : from.slice(0, colon)}:${tag}${manifestDigest ? "@" + manifestDigest : ""}`;
   if (to === from) throw new ComposeEditError("unsupported_structure", "C'est déjà l'étiquette actuelle.");
   image.value = to;
   const style = detectStyle(text);

@@ -4,7 +4,8 @@ import { audit, type Pool } from "./db.js";
 import { HttpError } from "./http-error.js";
 import type { RegistryStore } from "./registries.js";
 import { collectImageRefs } from "./registry-use.js";
-import { getRevision } from "./stacks.js";
+import { getRevision, withTx } from "./stacks.js";
+import type { PoolClient } from "pg";
 
 export type OperationType = "deploy" | "stop" | "start" | "destroy";
 export type OperationStatus = "pending" | "running" | "succeeded" | "failed" | "unknown";
@@ -75,6 +76,8 @@ const toView = (r: OperationRow): OperationView => ({
 });
 
 export interface CreateOperationInput {
+  /** Contrôle interne transactionnel avant réservation d'un déploiement supervisé. */
+  onReserve?: (db: PoolClient, id: string, hostId: string, digest: string) => Promise<void>;
   type: OperationType;
   stackId: string;
   /** Pour `deploy` : révision à appliquer ; défaut = révision courante. */
@@ -154,6 +157,7 @@ export class OperationsService {
       );
       const existing = rows[0];
       if (existing) {
+        if (input.onReserve) throw new HttpError(409, "rollout_reserved", "Commande supervisée déjà réservée");
         if (existing.stack_id !== input.stackId || existing.type !== input.type) {
           throw new HttpError(422, "idempotency_key_reused", "Clé d'idempotence déjà utilisée pour une autre commande");
         }
@@ -174,11 +178,13 @@ export class OperationsService {
     let payload: RunMessage["revision"];
     let registryAuths: RegistryAuth[] = [];
     let revisionNumber: number | null = null;
+    let revisionDigest = "";
     const secretValues: string[] = [];
     if (input.type === "deploy") {
       revisionNumber = input.revision ?? s.current_revision;
       const rev = await getRevision(this.pool, input.stackId, revisionNumber);
       if (!rev) throw new HttpError(404, "revision_not_found", "Révision introuvable");
+      revisionDigest = rev.digest;
       if (rev.abandonedAt) {
         throw new HttpError(409, "revision_abandoned", `La révision ${rev.revision} a été abandonnée${rev.abandonedReason ? " (" + rev.abandonedReason + ")" : ""} : rétablissez-la avant de la déployer.`);
       }
@@ -208,14 +214,19 @@ export class OperationsService {
     const recorded = input.type === "destroy" ? { removal: input.removal } : options;
     let id: string;
     try {
-      const ins = await this.pool.query<{ id: string }>(
-        `INSERT INTO operations (type, stack_id, host_id, revision, status, options, requested_by, idempotency_key)
-         VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7) RETURNING id`,
-        [input.type, input.stackId, s.host_id, revisionNumber, JSON.stringify(recorded), input.requestedBy, input.idempotencyKey ?? null],
-      );
-      id = ins.rows[0]?.id ?? "";
+      id = await withTx(this.pool, async db => {
+        const ins = await db.query<{ id: string }>(
+          `INSERT INTO operations (type, stack_id, host_id, revision, status, options, requested_by, idempotency_key)
+           VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7) RETURNING id`,
+          [input.type, input.stackId, s.host_id, revisionNumber, JSON.stringify(recorded), input.requestedBy, input.idempotencyKey ?? null],
+        );
+        const operationId = ins.rows[0]!.id;
+        await input.onReserve?.(db, operationId, s.host_id, revisionDigest);
+        return operationId;
+      });
     } catch (err) {
       const e = err as { code?: string; constraint?: string };
+      if (e.code === "23505" && input.onReserve) throw new HttpError(409, "rollout_busy", "Une opération est déjà réservée");
       if (e.code === "23505" && e.constraint === "operations_active_per_stack") {
         throw new HttpError(409, "stack_busy", "Une opération est déjà en cours sur cette stack");
       }

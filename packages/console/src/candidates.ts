@@ -13,6 +13,7 @@ export interface CandidateTransport {
 }
 
 export interface CandidateRow {
+  manifestDigest: string | null;
   id: string;
   stackId: string;
   service: string;
@@ -30,6 +31,7 @@ export interface CandidateRow {
 }
 
 interface Db {
+  manifest_digest: string | null;
   id: string;
   stack_id: string;
   service: string;
@@ -47,6 +49,7 @@ interface Db {
 }
 
 const toRow = (r: Db): CandidateRow => ({
+  manifestDigest: r.manifest_digest,
   id: r.id,
   stackId: r.stack_id,
   service: r.service,
@@ -63,7 +66,7 @@ const toRow = (r: Db): CandidateRow => ({
   finishedAt: r.finished_at,
 });
 
-const COLUMNS = "id, stack_id, service, host_id, ref, base_ref, status, error, image_id, platform, scan_id, requested_by, created_at, finished_at";
+const COLUMNS = "id, stack_id, service, host_id, ref, base_ref, status, error, image_id, platform, scan_id, requested_by, created_at, finished_at, manifest_digest";
 /** Au plus 2 téléchargements/scans de comparaison à la fois : disque et bande passante de l'hôte. */
 const MAX_ACTIVE = 2;
 const PULL_TIMEOUT_MIN = 20;
@@ -129,7 +132,8 @@ export class CandidateScans {
     return n;
   }
 
-  async begin(input: { stackId: string; service: string; tag: string; actor: string }): Promise<{ row: CandidateRow; created: boolean }> {
+  async begin(input: { stackId: string; service: string; tag: string; actor: string;
+    target?: { baseRef: string; manifestDigest: string; hostId: string } }): Promise<{ row: CandidateRow; created: boolean }> {
     if (!TAG.test(input.tag)) throw new HttpError(400, "invalid_tag", "Étiquette invalide.");
     const stack = await this.pool.query<{ host_id: string }>("SELECT host_id FROM stacks WHERE id = $1", [input.stackId]);
     if (!stack.rows[0]) throw new HttpError(404, "stack_not_found", "Stack introuvable");
@@ -145,13 +149,19 @@ export class CandidateScans {
     if (!parsed) throw new HttpError(422, "unsupported_ref", "Référence d'image non comparable (identifiant brut).");
     if (parsed.digest) throw new HttpError(422, "pinned_image", "Image épinglée par digest : indiquez la version à comparer en modifiant le Compose.");
     const ref = withTag(currentRef, input.tag);
-    if (ref === currentRef) throw new HttpError(400, "same_image", "C'est la version actuellement déployée.");
+    const digest = input.target?.manifestDigest ?? null;
+    if (input.target && (base || input.target.baseRef !== currentRef || input.target.hostId !== hostId ||
+      !/^sha256:[0-9a-f]{64}$/.test(input.target.manifestDigest))) {
+      throw new HttpError(409, "candidate_changed", "La cible du scan a changé.");
+    }
+    if (!digest && ref === currentRef) throw new HttpError(400, "same_image", "C'est la version actuellement déployée.");
 
     const recent = await this.pool.query<Db>(
       `SELECT ${COLUMNS} FROM candidate_scans
         WHERE stack_id = $1 AND service = $2 AND ref = $3 AND status IN ('pulling', 'scanning', 'succeeded')
+          AND manifest_digest IS NOT DISTINCT FROM $5 AND base_ref=$6 AND host_id=$7
           AND dismissed_at IS NULL AND created_at > now() - make_interval(hours => $4) ORDER BY created_at DESC LIMIT 1`,
-      [input.stackId, input.service, ref, REUSE_HOURS],
+      [input.stackId, input.service, ref, REUSE_HOURS, digest, currentRef, hostId],
     );
     if (recent.rows[0]) return { row: toRow(recent.rows[0]), created: false };
 
@@ -160,9 +170,9 @@ export class CandidateScans {
     if (!this.transport.isOnline(hostId)) throw new HttpError(409, "host_offline", "L'agent de l'hôte est hors ligne.");
 
     const { rows } = await this.pool.query<Db>(
-      `INSERT INTO candidate_scans (stack_id, service, host_id, ref, base_ref, status, requested_by)
-       VALUES ($1, $2, $3, $4, $5, 'pulling', $6) RETURNING ${COLUMNS}`,
-      [input.stackId, input.service, hostId, ref, currentRef, input.actor],
+      `INSERT INTO candidate_scans (stack_id, service, host_id, ref, base_ref, status, requested_by, manifest_digest)
+       VALUES ($1, $2, $3, $4, $5, 'pulling', $6, $7) RETURNING ${COLUMNS}`,
+      [input.stackId, input.service, hostId, ref, currentRef, input.actor, digest],
     );
     const row = toRow(rows[0] as Db);
     await audit(this.pool, input.actor, "candidate-scan.start", `${input.service}: ${ref}`, "success");
@@ -171,7 +181,7 @@ export class CandidateScans {
       type: "image_pull",
       pullId: row.id,
       expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-      ref,
+      ref: digest ? ref.slice(0, ref.lastIndexOf(":")) + "@" + digest : ref,
       ...(registryAuths.length > 0 ? { registryAuths } : {}),
     });
     if (!sent) await this.fail(row.id, "Agent hors ligne : téléchargement non envoyé.");

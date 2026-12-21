@@ -1,6 +1,8 @@
 import { parseTlsSkipVerifyHosts } from "./tls-policy.js";
 
 export interface Config {
+  mcpConfig?: string;
+  simulationTimezone?: string;
   host: string;
   port: number;
   databaseUrl: string;
@@ -36,6 +38,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.HOST ?? "0.0.0.0",
     port,
     databaseUrl,
+    mcpConfig: env.MCP_CONFIG || undefined,
+    simulationTimezone: env.UPDATE_SIMULATION_TIMEZONE || undefined,
     sharedDir: env.SHARED_DIR ?? "/shared",
     webDir: env.WEB_DIR === "" ? null : (env.WEB_DIR ?? null),
     secureCookies: env.SECURE_COOKIES === "true",

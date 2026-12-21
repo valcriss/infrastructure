@@ -2,6 +2,8 @@ import { ChangeCredentialsSchema, LoginRequestSchema, SetupRequestSchema } from 
 import { z } from "zod";
 import { ComposeBody, CreateBody, DeployBody, FileBody, HealthcheckBody, ServiceEnvBody, VariablesBody } from "./stack-routes.js";
 import { BackupConfigBody, BackupTestBody, RestoreApplyBody, RestorePreviewBody } from "./backup-routes.js";
+import { RecoveryEvidence } from "./update-rollouts.js";
+import { GlobalPolicy, StackPolicy } from "./automation.js";
 import { BatchScanBody, ManualScanBody, PolicyBody, RegistryBody, SecuritySettingsBody } from "./image-routes.js";
 import { PreviewBody, PruneBody } from "./host-disk-routes.js";
 import { CreateTokenBody } from "./token-routes.js";
@@ -40,6 +42,17 @@ const uuid = { type: "string", format: "uuid" };
  * liste couvre exactement les routes enregistrées.
  */
 export const ROUTE_DOCS: RouteDoc[] = [
+  { method: "post", path: "/api/v1/stacks/{id}/simulations/{plan}/launch", summary: "Déployer une révision vérifiée après attestation de restauration (administrateur)", tag: "Sécurité des images", access: "session", body: RecoveryEvidence, success: { status: 202, description: "Opération supervisée" }, errors: [400, 401, 403, 409] },
+  { method: "post", path: "/api/v1/stacks/{id}/simulations/{plan}/restore", summary: "Redéployer les images source après échec confirmé (administrateur)", tag: "Sécurité des images", access: "session", body: RecoveryEvidence, success: { status: 202, description: "Retour supervisé sans restauration de volumes" }, errors: [400, 401, 403, 409] },
+  { method: "get", path: "/api/v1/settings/automation/exceptions", summary: "Lister les exceptions et pauses locales actives", tag: "Sécurité des images", access: "session", success: { status: 200, description: "Modes et échéances par application, sans motif" }, errors: [401, 403] },
+  { method: "post", path: "/api/v1/stacks/{id}/simulations/{plan}/scan/{service}", summary: "Scanner le manifeste exact de la simulation", tag: "Sécurité des images", access: "session", success: { status: 200, description: "Identifiant et état du scan candidat" }, errors: [400, 401, 403, 409, 422, 429] },
+  { method: "get", path: "/api/v1/stacks/{id}/simulations", summary: "Lire les cinq dernières simulations", tag: "Sécurité des images", access: "any", success: { status: 200, description: "Historique par application" }, errors: [400, 401] },
+  { method: "post", path: "/api/v1/stacks/{id}/simulations", summary: "Simuler une mise à jour sans déployer", tag: "Sécurité des images", access: "session", success: { status: 202, description: "Identifiant de campagne" }, errors: [400, 401, 403, 404] },
+  { method: "post", path: "/api/v1/stacks/{id}/simulations/{plan}/prepare", summary: "Revalider le plan et préparer une révision épinglée sans déployer", tag: "Sécurité des images", access: "session", success: { status: 200, description: "Révision créée" }, errors: [400, 401, 403, 409] },
+  { method: "get", path: "/api/v1/settings/automation", summary: "Lire le mode global et la suspension", tag: "Sécurité des images", access: "any", success: { status: 200, description: "Mode global, exception, mode effectif et pauses actives" }, errors: [400, 401, 403, 404] },
+  { method: "put", path: "/api/v1/settings/automation", summary: "Modifier le mode global et la suspension", tag: "Sécurité des images", access: "session", body: GlobalPolicy, success: { status: 200, description: "Mode global, exception, mode effectif et pauses actives" }, errors: [400, 401, 403, 404] },
+  { method: "get", path: "/api/v1/stacks/{id}/automation", summary: "Lire le mode de l’application et la suspension", tag: "Sécurité des images", access: "any", success: { status: 200, description: "Mode global, exception, mode effectif et pauses actives" }, errors: [400, 401, 403, 404] },
+  { method: "put", path: "/api/v1/stacks/{id}/automation", summary: "Modifier le mode de l’application et la suspension", tag: "Sécurité des images", access: "session", body: StackPolicy, success: { status: 200, description: "Mode global, exception, mode effectif et pauses actives" }, errors: [400, 401, 403, 404] },
   ...USER_ROUTE_DOCS,
   ...TERMINAL_ROUTE_DOCS,
   ...TRAEFIK_ROUTE_DOCS,

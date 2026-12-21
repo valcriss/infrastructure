@@ -63,6 +63,15 @@ async function keys() {
 const encryptor = (recipient: string, cache = new Map()) => new SecretEncryptor(recipient, (v) => new SecretBox(Buffer.alloc(32, 1)).hmac(v), cache);
 
 describe("format de sauvegarde Git v1", () => {
+  it("préserve le plafond et la pause d’une application", async () => {
+    const { identity, recipient } = await keys();
+    const snapshot = input();
+    snapshot.automation = { mode: "semi", pause: null };
+    snapshot.stacks[0]!.automation = { mode: "manual", pause: { reason: "Migration", until: null } };
+    const parsed = await parseSnapshot(await buildSnapshot(snapshot, encryptor(recipient)), identity);
+    expect(parsed.automation).toEqual(snapshot.automation);
+    expect(parsed.stacks[0]?.automation).toEqual(snapshot.stacks[0]?.automation);
+  });
   it("exporte puis relit une configuration complète (aller-retour)", async () => {
     const { identity, recipient } = await keys();
     const files = await buildSnapshot(input(), encryptor(recipient));

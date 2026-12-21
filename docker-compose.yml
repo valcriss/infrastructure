@@ -38,6 +38,8 @@ services:
       # Clés d'accès (WebAuthn) : domaine et origine exacte de la console ; désactivées si vides.
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-}
+      MCP_CONFIG: ${MCP_CONFIG:-}
+      UPDATE_SIMULATION_TIMEZONE: ${UPDATE_SIMULATION_TIMEZONE:-}
       # Autorité de certification d'un serveur Git interne (optionnel) : fichier monté dans le conteneur.
       GIT_CA_FILE: ${GIT_CA_FILE:-}
       # Supervision : période de collecte des métriques (s) et rétention (jours).

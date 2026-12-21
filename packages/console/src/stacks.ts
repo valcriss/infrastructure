@@ -131,7 +131,7 @@ export function applyVariableChanges(
   return next;
 }
 
-async function withTx<T>(pool: Pool, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+export async function withTx<T>(pool: Pool, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -290,6 +290,8 @@ export interface ChangeResult {
 }
 
 export interface ChangeOptions {
+  /** Enregistrer le lien entre un plan vérifié et sa nouvelle révision dans la même transaction. */
+  onRevision?: (db: pg.PoolClient, revision: number, digest: string) => Promise<void>;
   /**
    * Autorise la modification d'une stack gérée par la console (registry). Réservé au module qui la gère et aux mises
    * à jour d'étiquette d'image ; toute modification à la main d'une stack gérée est refusée (423).
@@ -390,6 +392,7 @@ export async function changeStack(
       ],
     );
     await c.query("UPDATE stacks SET current_revision = $2, updated_at = now() WHERE id = $1", [stackId, revision]);
+    await options.onRevision?.(c, revision, digest);
     await bumpConfigRevision(c);
     await audit(c, author, "stack.revision", `${stackId}@${revision}`, "success");
     return { revision, changed: true };

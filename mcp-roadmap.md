@@ -1,0 +1,218 @@
+# Infrastructure · Feuille de route MCP et mises à jour automatiques
+
+**État** — Implémentation locale sur la base `1d8f05a`. 18 outils MCP, simulations persistantes, préparation Web de révisions, déploiement et retour supervisés avec validation administrateur. Les deux dernières actions sont réservées au Web. Authentik réel, exécution autonome et recette Docker restent ouverts. Aucune activation en production.
+
+**Lecture des cases** — Une case cochée couvre le périmètre écrit sur sa ligne. Les tests locaux utilisent PostgreSQL jetable, des JWT de test et des doubles pour le registre et les agents. Les recettes sur serveur et les validations dans Claude et ChatGPT restent ouvertes. Les cases mixtes ont été scindées le 21 décembre 2026. Leur nombre ne mesure pas un pourcentage d’avancement.
+
+| Périmètre | Vérifications reproductibles |
+|---|---|
+| MCP, droits, outils | [Test client SDK, JWT, périmètres et campagnes](packages/console/src/mcp/server.integration.test.ts) et [contrat des outils](docs/mcp.md) |
+| Modes, migrations et sauvegardes | [Automatisation et migration 032](packages/console/src/automation.integration.test.ts), [restauration Git](packages/console/src/backup.integration.test.ts) |
+| Versions, digests et CVE | [Sélection par application](packages/console/src/update-preview.test.ts), [contrôles avant préparation](packages/console/src/update-preflight.test.ts) |
+| Planification et validation Web | [Reprise, annulation et création de révision](packages/console/src/update-simulations.integration.test.ts). L’interface compile, sa recette visuelle reste à faire. |
+| Déploiement supervisé | [Guide d’exploitation](docs/exploitation.md), [supervision](packages/console/src/update-rollouts.ts), [autorisations Web](packages/console/src/users.integration.test.ts), [webhook simulé](packages/console/src/notifications.integration.test.ts) |
+
+**Objectif V1** — Depuis Claude et ChatGPT, administrer les applications Docker via un MCP distant protégé par Authentik, de la création au retrait. La console doit aussi pouvoir gérer les mises à jour sans conversation IA active.
+
+**Prochaine action** — Lot 08 · Couvrir les applications dont seule une partie des services évolue, éprouver le parcours supervisé sur une stack jetable avec agent réel et vérifier la restauration des données auprès du fournisseur. Conserver les déploiements sans intervention désactivés tant que ces garanties manquent.
+
+## Mode d'emploi pour chaque intervenant
+
+1. Lire ce fichier, vérifier le commit courant et les modifications locales. Consulter le journal avant de reprendre un lot.
+2. Indiquer le lot en cours, les dépendances et la prochaine action en tête de ce fichier. Préserver les décisions et le travail des autres intervenants.
+3. Après chaque vérification, mettre à jour les cases du lot et le journal dans la même livraison. Scinder une ligne mixte en éléments vérifiés et éléments restants sans supprimer de critère. Distinguer les tests locaux, la recette sur serveur et l’activation en production.
+4. Mettre à jour ce document avec chaque livraison. Ajouter au journal la date, le lot, la référence du changement, les tests et leurs résultats, les blocages et la suite. Exclure les secrets, jetons et données sensibles.
+5. Si une décision change, consigner la raison et adapter les critères de recette concernés. Vérifier les contrats MCP et OAuth en vigueur au moment de l'implémentation.
+
+## Décisions fonctionnelles
+
+- **Une application correspond à une stack Compose.** Le mode global initial est **Automatique**. Chaque application existante ou nouvelle hérite par défaut du mode global. Une exception locale peut uniquement réduire l'autonomie. Le retour à l'héritage supprime l'exception.
+- **Aucun mode par service**, y compris dans la base, l'API, le MCP et l'interface. Les règles existantes par image ou service servent à choisir les versions admissibles (même tag, patch, mineure, majeure, expression régulière et tags ignorés).
+- Les analyses restent individuelles. Une campagne prépare un plan par application, avec une seule révision cohérente pour les changements de configuration. Un risque bloquant sur un service suspend le plan entier. Un changement de digest à tag constant doit aussi être traçable.
+- La console applique les mêmes permissions et règles métier depuis le Web et le MCP. Le planificateur fonctionne dans le backend sans dépendre de Claude, de ChatGPT ou d'une session utilisateur.
+- Le mode automatique concerne les mises à jour. Il ne donne aucun droit supplémentaire au client MCP pour créer, supprimer ou modifier une application.
+
+| Mode effectif | Comportement |
+|---|---|
+| Automatique | Appliquer les versions admissibles après contrôles, y compris les majeures si la politique les autorise et si la compatibilité est établie. |
+| Semi-automatique | Appliquer les patchs admissibles. Soumettre les autres changements à validation, y compris les changements de digest dont le niveau est inconnu. |
+| Assisté | Préparer et présenter le plan. Attendre la validation de l'application avant tout déploiement. |
+| Manuel | Signaler les versions disponibles. Analyser et déployer à la demande uniquement. |
+
+Le mode effectif est le moins permissif entre le global et l'exception éventuelle. Afficher la source du mode. Une suspension globale ou locale prime sur l'automatisation et conserve les réglages. Une demande explicite reste soumise aux permissions et aux contrôles de sécurité.
+
+### Réglages initiaux proposés, à valider avant activation
+
+Vérification toutes les 6 h, déploiement entre 3 h et 5 h dans un fuseau explicite, délai de publication de 48 h, versions instables exclues, un déploiement à la fois, observation pendant 5 min, notifications de succès et d'échec. Scan Trivy préalable, blocage si les CVE critiques augmentent. En cas de données insuffisantes, de migration irréversible ou de sauvegarde requise indisponible, suspendre pour examen. Retour automatique uniquement si compatible et autorisé par le mode.
+
+La première mise en production se fait en simulation avant d'ouvrir l'exécution planifiée. Cette précaution de déploiement ne change pas le mode par défaut.
+
+## 01 · Inventaire et contrat
+
+- [x] Comparer [README](README.md), [OpenAPI](docs/openapi.json), [exemples](docs/api-exemples.md) et routes réellement enregistrées. Distinguer capacités existantes, adaptations et fonctions nouvelles, en particulier pour les mises à jour et les remédiations.
+- [x] Relever sur `monserveur` la version réelle, les réseaux et le routage. Repères du premier inventaire à revérifier : console `0.0.43`, `/home/ubuntu/dockers/infra/docker-compose.yml`, `/home/ubuntu/store/config/traefik/dynamic.yml`, `studio.asterie.eu/mcp` et `auth.asterie.eu`. Ne pas recopier les identifiants de Studio.
+- [x] Documenter les outils disponibles, les services appelés, les droits et les contrôles dans [la matrice MCP](docs/mcp.md).
+- [ ] Compléter la matrice avec les confirmations et tests des outils encore à développer. Recenser le parc géré, observé et les composants de la console.
+- [x] Tester une stack jetable multiservice, un tag mutable, une référence privée simulée et une migration bloquante.
+- [ ] Compléter les scénarios avec un registre privé réel, une image personnalisée et un agent indisponible.
+
+**Sortie attendue** — Écarts documentés et scénario de recette reproductible sans agir sur les applications de production.
+
+## 02 · Serveur MCP et OAuth
+
+- [x] Intégrer le SDK TypeScript MCP dans Fastify avec Streamable HTTP, activation par configuration, limite de corps et pagination des listes. Vérifier le client SDK sur loopback.
+- [ ] Borner la durée et les réponses de tous les outils. Compléter les erreurs structurées et le suivi asynchrone par identifiant d’opération.
+- [ ] Exposer `https://infra.asterie.eu/mcp`. Dans Traefik, router précisément ce chemin et les deux chemins de découverte ci-dessous vers la console avec priorité sur le routeur Web. Conserver le middleware Authentik existant sur le reste du site.
+  - `/.well-known/oauth-protected-resource`
+  - `/.well-known/oauth-protected-resource/mcp`
+- [ ] Préparer une application Authentik dédiée. Vérifier pour chaque client les méthodes d'enregistrement prises en charge, les URL de retour exactes, la découverte, OAuth avec PKCE S256, le MFA, le renouvellement et la révocation. Documenter les éventuels écarts avec Studio.
+- [x] Servir les deux métadonnées publiques et le défi HTTP 401 Bearer. Vérifier sur JWT locaux la signature, l’émetteur, l’audience, l’expiration, le client et les permissions.
+- [ ] Valider le profil des jetons d’accès Authentik, la rotation des clés et la révocation avec les deux clients réels.
+- [x] Associer explicitement l'identité stable de l'émetteur et du sujet à un compte actif de la console. Refuser les comptes inconnus ou désactivés. Préserver la connexion Web, les sessions et les jetons API existants.
+
+**Recette** — Claude et ChatGPT découvrent le serveur et se connectent séparément. Un jeton Studio, expiré ou destiné à une autre ressource est rejeté. L'accès Web conserve sa protection.
+
+## 03 · Permissions, secrets et audit
+
+- [x] Appliquer le rôle local, les scopes et les listes d’hôtes et de stacks aux outils disponibles. Tester les refus et une campagne contenant une cible interdite.
+- [ ] Mutualiser davantage avec auth.ts et vérifier les accès indirects et la révocation des droits après mise en file.
+- [x] Séparer lecture, création et mises à jour. Aucun secret administrateur partagé, terminal ou socket Docker exposé par le MCP.
+- [ ] Ajouter les permissions de modification générale, déploiement et suppression en conservant les restrictions administrateur.
+- [x] Limiter les champs renvoyés dans les listes et les opérations. Tester l’absence de Compose et de données hors périmètre.
+- [ ] Filtrer les secrets dans les futurs outils de configuration, variables, fichiers, différences, exports, logs et erreurs. Gérer les références secrètes et les contenus non fiables.
+- [x] Limiter create_stack à une liste de services et images explicites sans montage, build, réseau hôte ou option privilégiée.
+- [ ] Contrôler le Compose complet, les privilèges, montages, périphériques, espaces de noms, builds et réseaux à la création, à l’import, à la restauration et au déploiement.
+- [x] Réserver la préparation à une session Web opérateur, vérifier la cible et la révision, recalculer le dernier plan et refuser expiration, modification ou rejeu.
+- [ ] Lier toutes les autres validations critiques à leur plan, cible, identité, révision et expiration. Exiger un administrateur pour la destruction.
+- [x] Auditer les appels métier MCP et les simulations avec acteur, action, cible et résultat. Tester les refus de périmètre et les doublons.
+- [ ] Compléter les refus avant appel, décisions, révisions et corrélations entre campagnes, scans et déploiements. Vérifier la confidentialité de tous les journaux.
+
+## 04 · Consultation et diagnostic
+
+- [x] Lister les hôtes et applications avec état, services, consommation CPU et mémoire, numéros de révision et mises à jour détectées.
+- [ ] Exposer le détail des agents, les réseaux disponibles, la configuration filtrée et le contenu des révisions.
+- [x] Lister l’historique des opérations par application sans exposer de journal brut.
+- [ ] Ajouter logs bornés et filtrables, séries de métriques, healthchecks, alertes et détail des opérations. Distinguer données absentes, agent hors ligne et panne applicative.
+- [ ] Vérifier qu'une application observée reste en lecture seule jusqu'à son adoption explicite et qu'un lecteur ne peut effectuer aucune mutation.
+
+**Recette** — Depuis chaque client, identifier une application défaillante et retrouver ses logs, ses métriques et sa dernière opération sans révéler de secret.
+
+## 05 · Cycle de vie complet des applications
+
+- [x] Réutiliser createStack, listApplications et les services de versions, scans et opérations avec des schémas MCP.
+- [ ] Finaliser la mutualisation des routes de stacks, projets et analyse Compose, puis documenter leurs nouveaux outils.
+- [x] Créer une première révision multiservice via MCP avec validation backend du nom, de l’hôte et du contenu généré. Tester le doublon et l’absence de déploiement.
+- [ ] Accepter et prévisualiser un Compose complet, vérifier ports, réseaux, volumes et domaines, puis permettre l’adoption d’un projet existant.
+- [ ] Modifier Compose, variables, environnement, fichiers associés, images, healthchecks et configuration Traefik. Prévisualiser les différences et identifier les dépendances externes, dont la protection Authentik.
+- [x] Préparer une révision multiservice unique avec expectedRevision, sans déployer. Refuser les révisions en attente et les plans modifiés.
+- [ ] Ajouter clés d’idempotence et suivi asynchrone au déploiement MCP.
+- [ ] Déployer, démarrer, arrêter, redémarrer, suivre le résultat, abandonner une révision ou restaurer puis redéployer une révision antérieure.
+- [ ] Présenter le plan de retrait et le sort des données persistantes. Tester annulation, confirmation indépendante, retrait et suppression sur la stack jetable.
+
+**Recette** — Créer une application multiservice depuis Claude, la modifier depuis ChatGPT, vérifier son état, restaurer une révision et la retirer. Un appel répété ne crée aucun doublon.
+
+## 06 · Politique d'automatisation par application
+
+- [x] Ajouter les migrations dans `packages/console/migrations/`, les types partagés, la persistance du mode global, de l'exception facultative par application, des suspensions temporaires et de leur motif. Préserver les politiques de versions existantes.
+- [x] Centraliser le calcul du mode effectif dans le code partagé et l’utiliser dans l’API, le MCP, le Web et les simulations planifiées. Tester les 16 combinaisons, le plafond à l’écriture et son durcissement.
+- [x] Lire et modifier les modes, restaurer l’héritage, suspendre globalement ou localement et gérer reprise et expiration. Restreindre l’écriture globale Web aux administrateurs.
+- [x] Lister les exceptions et les pauses locales actives dans les paramètres Web et via list_update_exceptions. Tester la remontée d’une exception pour le périmètre OAuth autorisé.
+- [ ] Vérifier la prise en compte immédiate de la pause avant tout déploiement réel.
+- [x] Inclure les politiques dans la sauvegarde Git, lire les anciens formats et vérifier la restauration sur une console vierge.
+- [x] Tester explicitement la migration d’une installation antérieure peuplée, avec des règles par service déjà en place.
+
+**Recette** — Une application à trois services possède un seul sélecteur. Une exception manuelle survit aux changements globaux. Le retour à l'héritage suit immédiatement le global. Aucun outil n'accepte un mode par service.
+
+## 07 · Détection, comparaison et préparation des mises à jour
+
+- [x] Réutiliser [image-watch.ts](packages/console/src/image-watch.ts), [image-routes.ts](packages/console/src/image-routes.ts) et [candidate-routes.ts](packages/console/src/candidate-routes.ts). Lister les mises à jour, forcer une vérification, proposer des versions, ignorer ou rétablir un tag et modifier les règles de sélection existantes.
+- [x] Tester les tags mutables, une image partagée entre deux services et une référence privée simulée. Refuser les références épinglées et signaler les builds à reconstruire.
+- [ ] Vérifier sur agents réels les registres privés, les images partagées entre applications et la reconstruction des images personnalisées.
+- [x] Comparer tags, digests, plateforme et date de création OCI. Bloquer les migrations majeures, les versions incertaines et les erreurs du registre.
+- [ ] Vérifier la date de publication effective et les notes de version disponibles. Approfondir les risques de migration.
+- [x] Demander un scan par manifeste et vérifier son contenu avant préparation. Comparer les CVE introduites, résolues et corrigeables. Distinguer scans absents, incomplets, périmés et résultats valides.
+- [ ] Vérifier le parcours Trivy réel sur agent, afficher les dates détaillées dans le Web et refaire les vérifications avant déploiement.
+- [x] Produire un plan par application avec versions, risques, blocages, mode, état Git et données non vérifiées. Exposer simulation et historique MCP.
+- [ ] Évaluer la restauration des données, déterminer les possibilités de retour et vérifier le plan avec des sauvegardes applicatives réelles.
+
+**Recette** — Un patch admissible et une migration bloquante dans la même application donnent un seul plan suspendu. Aucune mise à jour partielle ne démarre.
+
+## 08 · Exécution automatique et campagnes en V1
+
+- [x] Planifier les simulations dans PostgreSQL avec fuseau, plage 3 h–5 h, exclusions, verrou consultatif, reprise et déduplication quotidienne. Tester le changement d’heure.
+- [ ] Étendre le planificateur à l’exécution avec fenêtres configurables, délai de publication et respect des limites des files de scans.
+- [x] Mettre en file des simulations ordonnées pour plusieurs applications. Tester annulation, arrêt au premier blocage, historique et reprise.
+- [ ] Ajouter exécution réelle, délais entre applications, arrêt sur échec de déploiement et rapport final consolidé.
+- [x] Recontrôler le plan avant création de la révision et tester un manifeste remplacé entre simulation et validation.
+- [x] Déploiement supervisé · Revérifier la révision, le plan, les manifestes, le rôle admin actif, l’hôte, les healthchecks, les pauses et la synchronisation Git. Exiger une attestation datée de restauration. Tester les refus avant envoi sur PostgreSQL.
+- [ ] Pour les déploiements sans intervention, vérifier les sauvegardes applicatives auprès de leur fournisseur et revalider toutes les conditions au départ. Tester les courses avec les autres opérations.
+- [x] Conserver les digests source et cible dans les simulations et distinguer sauvegarde Git et données applicatives.
+- [x] Résoudre le digest source par plateforme dans le registre et vérifier sa correspondance avec l’image observée avant préparation. Tester le refus d’une mauvaise variante et d’un manifeste absent.
+- [ ] Garantir la disponibilité des images de retour pendant le déploiement et bloquer toute migration à risque sans procédure de restauration vérifiée.
+- [x] Tester le déploiement supervisé via OperationsService avec agent simulé. Suivre les identifiants des images et les healthchecks pendant cinq minutes, persister le résultat et émettre la notification.
+- [ ] Confirmer le déploiement complet sur agent réel, le suivi des erreurs, la stabilité et la réception du webhook.
+- [x] Après échec confirmé, tester le retour déclenché par un administrateur vers les images épinglées antérieures et les cinq minutes de surveillance. Refuser un second retour et un résultat inconnu après redémarrage.
+- [ ] Automatiser le retour compatible selon la politique, suspendre sinon, fournir le diagnostic et vérifier sur agent réel la prévention des boucles.
+- [x] Tester sur PostgreSQL avec agent simulé les pauses, l’agent hors ligne, l’arrêt en cours d’opération, le mauvais identifiant d’image, le healthcheck négatif, le délai expiré et un retour en échec sans nouvelle tentative.
+- [x] Vérifier qu’une double demande concurrente ne produit qu’un envoi, qu’une réplique manquante bloque le succès et qu’un lecteur, opérateur ou appel anonyme ne peut lancer le déploiement ou le retour supervisé.
+- [x] Tester la livraison de l’événement updates.finished avec un transport simulé et son absence lorsque l’événement est désactivé. Documenter la procédure de retour supervisé.
+- [ ] Compléter les scénarios hors conversation avec exécution autonome des quatre modes, interruption de campagne réelle, panne d’agent et migration non réversible.
+
+**Recette** — Une campagne simulée explique chaque décision. Une campagne réelle sur applications jetables s'exécute une seule fois et laisse un historique exploitable, même après reconnexion du client.
+
+## 09 · Sécurité des images et remédiation
+
+- [x] Consulter les résultats Trivy, les écarts de vulnérabilités et les correctifs sur les candidats. Lancer et suivre le scan d’un manifeste précis par MCP ou depuis un plan Web.
+- [ ] Exposer la file globale, le détail des risques acceptés et les scans des images en service par application via MCP. Protéger les décisions administratives.
+- [ ] Reprendre [remediation-routes.ts](packages/console/src/remediation-routes.ts). Vérifier l'éligibilité, lancer, suivre, annuler, examiner les résultats, identifier les applications concernées et prévisualiser une révision corrigée.
+- [ ] Faire passer toute révision corrigée par les contrôles de l'application cible. Vérifier le résultat par un nouveau scan et conserver la provenance de l'image.
+
+**Recette** — Une image partagée par deux applications ayant des modes différents produit deux décisions indépendantes. Une remédiation ne contourne aucune validation.
+
+## 10 · Interface et documentation
+
+- [ ] Ajouter « Paramètres → MCP & IA » avec activation, URL à copier, état OAuth, clients autorisés, droits, périmètres, validations, audit et révocation. Distinguer les actions locales de celles gérées dans Authentik.
+- [x] Intégrer les réglages globaux, le sélecteur unique par application, les exceptions locales, les pauses et la simulation aux vues Vue. Vérifier compilation et typage.
+- [ ] Afficher le prochain passage et vérifier le rendu et les interactions sur navigateur.
+- [x] Afficher les cinq dernières simulations, les tags, digests, écarts de CVE et blocages. Séparer règles de sélection et mode de l’application.
+- [x] Présenter dans le Web les états du déploiement supervisé, les échecs et le retour, avec validation réservée aux administrateurs. Vérification du typage Vue.
+- [ ] Valider le parcours dans le navigateur et présenter les résultats consolidés des campagnes réelles.
+- [x] Documenter la configuration locale, les scopes, les outils et le routage proposé. Actualiser le README et régénérer OpenAPI.
+- [ ] Compléter le guide d’exploitation, les procédures Claude et ChatGPT, la configuration Authentik, le diagnostic, la récupération et la désactivation.
+
+## 11 · Recette et mise en production sur monserveur
+
+- [x] Exécuter `npm run lint`, `npm run typecheck`, `npm test` et `npm run build` avec les prérequis du dépôt. Consigner versions, résultats et tests non exécutés. Vérifier les migrations et la restauration sur une copie de test.
+- [ ] Préparer sauvegardes, versions d'images, configuration Traefik et Authentik, procédure de retour et accès de secours indépendant du MCP. Vérifier la compatibilité console/agents.
+- [ ] Déployer la version candidate avec exécution planifiée en simulation. Vérifier TLS, découverte, protection des autres routes, accès refusés, connexion, renouvellement et révocation pour chaque client.
+- [ ] Exécuter les recettes 04 à 09 sur des applications jetables. Tester la création, le diagnostic, les permissions et la confirmation de suppression depuis les deux clients. Vérifier l'audit côté console.
+- [ ] Examiner la simulation du parc existant et les exceptions avant activation. Activer progressivement les déploiements, surveiller le premier cycle et vérifier les notifications ainsi que la pause globale.
+- [ ] Documenter le retour opérationnel en cas d'incident : suspendre le planificateur, couper le MCP, révoquer les accès concernés, restaurer le routage et la version compatible, contrôler l'interface et les agents.
+
+**V1 terminée** — Les deux clients ont passé la recette, les contrôles de sécurité sont vérifiés, le cycle automatique a été observé et la procédure de récupération a été testée. Consigner les preuves et les éventuelles réserves dans le journal.
+
+## Suites à cadrer séparément
+
+- [ ] Mise à jour de la console et de ses agents via un mécanisme indépendant capable de reprendre après coupure du MCP. Les exclure des campagnes ordinaires tant que ce mécanisme manque.
+- [ ] Création automatique d'applications, fournisseurs et politiques Authentik via des droits dédiés. Distinguer cette intégration de l'authentification OAuth du MCP incluse en V1.
+- [ ] Sauvegardes applicatives avancées, restauration des volumes et bases de données, exercices de migration et de reprise.
+
+## Journal de reprise
+
+| Date ou repère | Lot | Changement et vérification | Suite |
+|---|---|---|---|
+| Base `1d8f05a` | Cadrage | Inventaire initial du dépôt et lecture du routage sur monserveur. Document créé, aucun code déployé. | 01 · Inventaire et contrat |
+| 2026-12-21 | 01 | Vérifié en lecture seule sur monserveur : console et agent 0.0.43, Authentik 2026.11.0, réseau admin_edge, découverte Studio et règles Traefik. | Recette locale OAuth |
+| 2026-12-21 | 02–05 | Test PostgreSQL jetable réussi (src/mcp). Découverte, initialisation SDK, JWT local, comptes désactivés, hôtes filtrés, listes et création de deux services sans déploiement. [Contrat](docs/mcp.md). | Vérifier les claims Authentik réels. |
+| 2026-12-21 | 06, 10 | Migration 033, types partagés, 4 routes REST, carte Vue globale et locale et politique MCP. Les 18 tests ciblés MCP, automatisation, sauvegarde et OpenAPI passent. Le planificateur reste inactif. | Valider le retour Git complet et la simulation. |
+| 2026-12-21 | 04–07 | 32 tests ciblés réussis dont restauration Git sur console vierge, lecture des anciens formats et simulation multiservice. Client SDK connecté sur loopback avec JWT de test. | Recette de bout en bout avec registres et agents. |
+| 2026-12-21 | 11 | Node 24 Alpine avec PostgreSQL 17 jetable, 825 tests réussis, 28 ignorés, aucun échec. Sous Windows les tests de proxy et de message TLS dépendent de la plateforme. Build, typecheck, lint, docker compose config et git diff --check réussis. Audit production sans alerte après mise à jour de cross-spawn et Vite. | Vérifier les tests conditionnels, l’interface et la recette OAuth réelle. |
+| 2026-12-21 | 07 | Migration 034, téléchargement MCP par digest de plateforme et cache par manifeste. Test SDK et PostgreSQL réussi pour deux digests successifs du même tag, les règles de sélection, les tags ignorés et le refus au lecteur. | Vérifier les écarts Trivy et les plans. |
+| 2026-12-21 | 07 | Neuf tests ciblés réussis. Comparaison des couples CVE et paquet, refus des scans incomplets ou périmés et des manifestes remplacés. La date de création OCI ne prouve pas la date de publication. | Ajouter les campagnes simulées. |
+| 2026-12-21 | 08 | Migrations 034 et 035. Deux tests PostgreSQL et horloge locale réussis, avec reprise, déduplication, pause, arrêt sur blocage et annulation. Aucun ordre Docker. | Recette de préparation Web. |
+| 2026-12-21 | 06, 07, 08, 10, 11 | Migration 032 peuplée vers 035 et seconde exécution vérifiées sur schéma isolé. Préparation Web vérifiée sur deux services, refus du rejeu, du plan expiré et du tag déplacé. Les cases mixtes ont été scindées après revue du code et des tests. | Recette navigateur et agents réels. |
+| 2026-12-21 | 06–11 | Revue des 86 cases, dont 38 vérifiées et 48 ouvertes. Suite finale Linux Node 24.24.0, PostgreSQL 17.11, 834 réussites et 28 tests ignorés (console e2e et registry-accounts, agent verify, registry-gc, terminal, patcher et executor). Build, typecheck, lint, audit npm production, validation Compose et liens locaux vérifiés. | Tests avec agents réels et recette Web à effectuer. |
+| 2026-12-21 | 08 | Neuf tests de prévalidation et de simulation réussis sur PostgreSQL jetable. Vérification du manifeste source, y compris les index multi-architecture. | Revalider avant envoi et surveiller les déploiements. |
+| 2026-12-21 | 08 | Migration 036, réservation transactionnelle et suivi persistant. Cinq scénarios de simulation et déploiement supervisé réussis sur PostgreSQL 17 avec agent simulé, dont trois parcours de déploiement. | Câbler les contrôles Web et éprouver les échecs. |
+| 2026-12-21 | 08, 10 | Dix tests de planification et supervision réussis avec PostgreSQL isolé, dont mauvais digest, healthcheck négatif, rupture de suivi et échec du retour. Les 38 tests notifications, OpenAPI et stacks passent. | Relancer les suites complètes et documenter les limites. |
+| 2026-12-21 | 08, 10, 11 | 46 cases cochées et 48 ouvertes après séparation des vérifications locales et réelles. 845 tests réussis sous Linux Node 24 et PostgreSQL 17, 28 tests conditionnels ignorés. Les 12 scénarios de simulation et supervision passent. Build, typecheck, lint, audit de production et validation Compose réussis. | Agent réel, interface Web, fournisseur de sauvegarde et campagnes autonomes restent à valider. |

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AutomationPolicyCard from "../../components/AutomationPolicyCard.vue";
 import { onMounted, reactive, ref } from "vue";
 import { api, describeError, type MinSeverity, type RegistryEntry, type SecuritySettings } from "../../api";
 import AcceptedRisks from "../../components/AcceptedRisks.vue";
@@ -80,6 +81,7 @@ onMounted(() => void load());
 
 <template>
   <div class="space-y-4">
+    <AutomationPolicyCard />
     <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
     <p v-if="info" role="status" class="text-sm text-green-700">{{ info }}</p>
 

@@ -1,0 +1,97 @@
+# MCP Infrastructure · contrat en cours
+
+Le module Fastify reste désactivé si `MCP_CONFIG` est vide. En développement, fournir une chaîne JSON sur une seule ligne suivant ce modèle. Remplacer les identifiants par les valeurs de l'environnement de test. Chaque association est explicite et limitée à un client OAuth.
+
+```json
+{
+  "origin": "https://infra.example.org",
+  "issuer": "https://auth.example.org/application/o/infra/",
+  "jwks": "https://auth.example.org/application/o/infra/jwks/",
+  "grants": [{
+    "client": "client-test",
+    "subject": "sujet-stable",
+    "user": "aaaabbbb-cccc-4ddd-8eee-000000000001",
+    "hosts": ["aaaabbbb-cccc-4ddd-8eee-000000000002"],
+    "stacks": ["aaaabbbb-cccc-4ddd-8eee-000000000003"],
+    "create": false,
+    "updates": false
+  }]
+}
+```
+
+Utiliser le JWKS HTTPS publié par l'émetteur de confiance. Vérifier les jetons d'accès JWT RS256 ou ES256 sur une instance de recette. Le contrat local exige `iss`, `sub`, `exp`, `iat` de moins d'une heure, `aud` contenant l'URL exacte du MCP, `client_id` ou `azp`, et `scope` séparé par des espaces. Vérifier les claims réels d'Authentik avant activation, en particulier la destination et la distinction entre jeton d'accès et jeton d'identité. Le jeton de Studio ne convient pas. La désactivation du compte local s'applique à la requête suivante. La révocation distante immédiate reste à traiter.
+
+Les listes d'UUID limitent l'accès. Une liste vide refuse tout. La valeur JSON `"*"` ouvre toutes les ressources du niveau concerné. La création requiert `create: true`, `stacks: "*"` et un hôte autorisé. La configuration est relue au démarrage.
+
+## Inventaire et matrice des droits
+
+| Outil ou lot | Fonction existante | Accès minimal prévu | Contrôle de recette |
+|---|---|---|---|
+| list_hosts | hosts, projection sans identifiants secrets | lecteur, infra:read | hôte masqué |
+| list_stacks, list_updates | listApplications | lecteur, infra:read | filtrage, pagination, aucun Compose |
+| create_stack | createStack | opérateur, infra:read et infra:create | révision 1 sans déploiement, doublon refusé |
+| À faire · édition et import | stack-routes, project-routes | opérateur, infra:write | aperçu, conflit de révision, politiques Docker |
+| À faire · exploitation | operations, stack-routes | opérateur, infra:deploy | confirmation critique et idempotence |
+| À faire · suppression | removal-routes | administrateur, infra:destroy | plan validé hors MCP, rejeu refusé |
+| list_operations | OperationsService | lecteur, infra:read | statut sans journaux |
+| get_available_versions, compare_versions | ImageWatcher, CandidateScans, ScanService | lecteur, infra:read | vérification datée, synthèse Trivy |
+| preview_update | previewUpdates | lecteur, infra:read | bloquer tout le plan si un service pose problème |
+| check_updates, scan_candidate | ImageWatcher, CandidateScans | opérateur, infra:read et infra:updates | contrôle asynchrone, aucune mise en production |
+| set_version_rule, set_ignored_tag | ImageWatcher | opérateur, infra:updates | changer la sélection de tags sans modifier le mode de la stack |
+| simulate_updates, cancel_update_simulation | UpdateSimulations | opérateur, infra:updates | vérifier toutes les cibles, annulation par le demandeur |
+| get_update_history | UpdateSimulations | lecteur, infra:read | rapports par application autorisée, filtre facultatif par campagne |
+| list_update_exceptions | listExceptions | lecteur, infra:read | exceptions et pauses actives filtrées par hôte et application, sans motif |
+| get_update_policy, set_update_policy | readPolicy, savePolicy | lecture puis opérateur et infra:updates pour modifier | exception par application, aucune exception par service |
+| À faire · remédiation | remediation-routes | opérateur ou administrateur selon action, infra:updates | contrôle par application |
+
+Les outils avec le scope `infra:updates` nécessitent aussi `updates: true`. Tous les appels nécessitent `infra:read`. Les contrôles asynchrones se suivent via get_available_versions et compare_versions. Le résultat de preview_update est une simulation immédiate. Pour conserver un rapport, utiliser simulate_updates.
+
+## Politique d'application
+
+L'API REST expose GET et PUT sur `/api/v1/settings/automation` et `/api/v1/stacks/{id}/automation`. Le PUT Web nécessite une session administrateur pour le parc, opérateur pour une application. Il remplace simultanément le mode et la pause. Valeurs admises par ordre croissant d'autonomie : manual, assisted, semi, automatic. Une exception locale ne peut dépasser le plafond global.
+
+- `{"mode":null,"pause":null}` rétablit l'héritage local et retire la pause locale.
+- `{"mode":"manual","pause":{"reason":"Maintenance","until":null}}` suspend sans échéance et conserve le mode manuel pour la reprise. Une échéance UTC ISO 8601 est également possible.
+- Les motifs sont sauvegardés dans Git en clair. Ne jamais y inscrire de secret. À la restauration sur une console contenant déjà des applications, le mode global de destination reste prioritaire. Les anciennes sauvegardes sans paramètres d'automatisation restent lisibles.
+
+La sélection des tags reste configurable par service. Le réglage global initial est automatique. Seules les simulations sont planifiables. Le déploiement via MCP reste indisponible.
+
+## Parcours de simulation
+
+1. Utiliser check_updates et get_available_versions. Le dernier contrôle doit dater de moins de 6 h. Les dates OCI indiquent la création de l’image, sans garantie sur sa publication. Le seuil initial est de 48 h.
+2. Demander scan_candidate avec stackId, service et tag. Le registre fournit le manifeste de plateforme exact, y compris si le tag est inchangé. Le cache de comparaison distingue les manifestes. Le scan historique d’un simple tag reste consultable et ne valide pas une nouvelle préparation.
+3. Comparer les résultats via compare_versions. Les scans et leurs bases Trivy doivent dater de moins de 24 h. Les résultats tronqués, les plateformes différentes et les bases divergentes empêchent une comparaison complète. Les listes de CVE sont limitées à 25 exemples par catégorie avec total.
+4. Appeler simulate_updates avec stackIds (1 à 50 applications, dans l’ordre) et stopOnBlock (vrai par défaut). Utiliser get_update_history avec stackId et campaign pour suivre chaque résultat. cancel_update_simulation annule les tâches en attente du demandeur. Aucun conteneur n’est modifié par la simulation.
+5. Dans « Sécurité et versions », lancer une simulation ou consulter les cinq dernières. Scanner un manifeste manquant puis relancer la simulation. Une session Web opérateur peut préparer la dernière proposition valide pendant 15 minutes. Le serveur recalcule le rapport, exige une configuration Git synchronisée et crée une révision unique avec les références tag@digest. Un changement de contenu invalide la proposition. Les références ainsi épinglées exigent ensuite une intervention explicite pour changer de version.
+
+Une révision préparée peut faire l’objet d’un [déploiement supervisé](exploitation.md#déploiement-supervisé-dune-mise-à-jour) après confirmation administrateur. La sauvegarde Git ne couvre pas les volumes. Le rapport initial indique que les sauvegardes de données restent à vérifier et que le retour automatique est désactivé.
+
+La migration 036 conserve la progression du déploiement et du retour. Les POST Web `/api/v1/stacks/{id}/simulations/{plan}/launch` et `/restore` sur le même préfixe exigent une session administrateur. Ils ne sont pas exposés comme outils MCP. L’outil get_update_history renvoie l’état de supervision, les révisions, les identifiants des opérations et le motif éventuel, sans la référence de sauvegarde.
+
+## Planification facultative
+
+La migration 034 ajoute le digest aux candidats. La migration 035 crée la file PostgreSQL et l’historique des simulations. Le worker traite une application à la fois avec un verrou PostgreSQL, toutes les 15 secondes. Les tâches en attente survivent au redémarrage.
+
+Définir `UPDATE_SIMULATION_TIMEZONE=Europe/Paris` pour ouvrir la fenêtre quotidienne de 3 h inclus à 5 h exclues. Une valeur vide désactive les nouvelles campagnes quotidiennes. Les simulations demandées manuellement restent disponibles. Les campagnes quotidiennes vérifient les registres et lisent les scans existants. Elles excluent le mode manuel, les projets de la console, les applications non déployées et les stacks entretenues par la console. Une pause empêche le traitement de la cible. Aucun déclenchement de scan ou de déploiement automatique n’est activé.
+
+## Recette
+
+Sur PostgreSQL **jetable** uniquement, définir TEST_DATABASE_URL, compiler @infra/shared puis exécuter `npm test -w @infra/console -- src/mcp`. Le test crée un utilisateur, deux hôtes et une application à deux services avec des clés locales éphémères. Aucun agent Docker ne reçoit d'ordre.
+
+Sur monserveur, Traefik et console partagent admin_edge. Studio route /mcp et les deux chemins de découverte vers son propre conteneur. Pour Infrastructure, conserver le routeur Web protégé et ajouter uniquement ces trois chemins exacts vers le service infra sur console:8080. Ne publier cette règle qu'après configuration et validation locale. La connexion réelle Claude et ChatGPT reste à vérifier.
+
+Extrait à fusionner dans les routeurs dynamiques de recette après adaptation du domaine. Le service existant doit déjà pointer vers la console avec MCP activé.
+
+```yaml
+http:
+  routers:
+    infra-mcp:
+      entryPoints: [websecure]
+      priority: 110
+      rule: 'Host(`infra.asterie.eu`) && (Path(`/mcp`) || Path(`/.well-known/oauth-protected-resource`) || Path(`/.well-known/oauth-protected-resource/mcp`))'
+      service: infra
+      tls:
+        certResolver: myresolver
+```
+
+Valider la réponse JSON sur les deux URL publiques, puis le 401 avec défi Bearer sur /mcp sans session. Tester aussi le refus d'un jeton Studio, la protection de / et de /api/v1 et l'absence de redirection HTML sur /mcp. Pour revenir en arrière, retirer ce routeur avant de désactiver MCP_CONFIG. Les applications et les politiques sauvegardées restent en place.

@@ -1,3 +1,4 @@
+export * from "./automation.js";
 export * from "./compose-edit.js";
 export * from "./dotenv.js";
 export * from "./compose-tag.js";

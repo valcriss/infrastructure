@@ -9,7 +9,7 @@ const pool = createPool(config.databaseUrl);
 
 await migrate(pool, (m) => console.log(m));
 const masterKey = await loadOrCreateMasterKey(config.dataDir);
-const { app, setup, ops, backup, metrics, scans, remediation, retention, candidates, pruning, watcher, observedWatcher, storage } = await buildApp({ config, pool, logger: true, masterKey });
+const { app, setup, ops, backup, metrics, scans, remediation, retention, candidates, pruning, watcher, observedWatcher, storage, simulations, rollouts } = await buildApp({ config, pool, logger: true, masterKey });
 // Une opération active avant le redémarrage a un résultat inconnu : jamais rejouée.
 await ops.markInterruptedUnknown();
 await ensureBootstrapToken(pool, config.sharedDir);
@@ -30,6 +30,8 @@ candidates.start();
 watcher.start();
 observedWatcher.start();
 storage.start();
+simulations.start(err => app.log.error({ err }, "Simulation de mise à jour"));
+rollouts.start(err => app.log.error({ err }, "Suivi de déploiement"));
 
 if (setup.token) {
   // Le secret n'est jamais exposé par l'API : il faut avoir accès aux logs locaux.
