@@ -16,6 +16,7 @@ import { compareScans, deployedImage } from "../update-preflight.js";
 import { POLICIES } from "../image-tags.js";
 import type { OperationsService } from "../operations.js";
 import { listExceptions, readPolicy, savePolicy, StackPolicy } from "../automation.js";
+import { HttpError } from "../http-error.js";
 
 const https = z.url({ protocol: /^https$/ }).refine(value => {
   const u = new URL(value);
@@ -36,6 +37,20 @@ const read = "infra:read";
 const create = "infra:create";
 const result = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const allowed = (list: string[] | "*", id: string) => list === "*" || list.includes(id);
+// Bornes communes à tous les outils : durée d’exécution et taille de la réponse.
+export const TOOL_TIMEOUT_MS = 20_000;
+export const TOOL_MAX_RESULT = 200_000;
+const failure = (code: string, message: string, retryable: boolean) =>
+  ({ ...result({ error: { code, message, retryable } }), isError: true });
+export const classify = (error: unknown) => {
+  const status = error instanceof HttpError ? error.status : 0;
+  if (status === 429) return failure("rate_limited", "Trop de demandes, réessayer plus tard", true);
+  if (status === 404) return failure("not_found", "Ressource introuvable ou non autorisée", false);
+  if (status === 409) return failure("conflict", "Conflit avec l’état actuel", false);
+  if (status === 400 || status === 422) return failure("invalid_request", "Paramètres invalides", false);
+  if (status === 403) return failure("forbidden", "Action refusée", false);
+  return failure("unavailable", "Action refusée ou indisponible", false);
+};
 
 export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
   applications: () => Promise<Application[]>,
@@ -76,13 +91,28 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
       const actor = "mcp:" + grant.client + ":" + grant.user;
       const server = new McpServer({ name: "infrastructure", version: "1.0.0" });
       async function run(tool: string, target: string, fn: () => Promise<unknown>) {
+        let timer: NodeJS.Timeout | undefined;
         try {
-          const value = await fn();
+          // Un compte désactivé ou en changement de mot de passe perd l’accès même après la mise en file.
+          const live = await pool.query("SELECT 1 FROM users WHERE id=$1 AND active AND NOT must_change_password", [grant.user]);
+          if (!live.rowCount) throw new HttpError(403, "forbidden", "Compte inactif");
+          const value = await Promise.race([fn(), new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new HttpError(504, "timeout", "Délai dépassé")), TOOL_TIMEOUT_MS);
+          })]);
+          const response = result(value);
+          if (response.content[0].text.length > TOOL_MAX_RESULT) {
+            await audit(pool, actor, "mcp." + tool, target, "failure").catch(() => {});
+            return failure("response_too_large", "Réponse trop volumineuse : réduire limit ou affiner la demande", false);
+          }
           await audit(pool, actor, "mcp." + tool, target, "success");
-          return result(value);
-        } catch {
+          return response;
+        } catch (error) {
           await audit(pool, actor, "mcp." + tool, target, "failure").catch(() => {});
-          return { ...result({ error: "Action refusée ou indisponible" }), isError: true };
+          if (error instanceof HttpError && error.status === 504)
+            return failure("timeout", "Délai dépassé : consulter l’opération ou réessayer", true);
+          return classify(error);
+        } finally {
+          clearTimeout(timer);
         }
       }
       const visible = async () => (await applications()).filter(a => allowed(grant.hosts, a.hostId)
@@ -133,6 +163,16 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
         await checkStack(stackId);
         return (await ops.list(stackId, limit)).map(({ id, type, status, revision, createdAt, finishedAt }) =>
           ({ id, type, status, revision, createdAt, finishedAt }));
+      }));
+      server.registerTool("get_operation", {
+        description: "Suivre une opération par identifiant (statut, dates, révision), sans journal ni paramètre sensible",
+        inputSchema: { ...stackInput, operationId: z.uuid() }, annotations: { readOnlyHint: true },
+      }, ({ stackId, operationId }) => run("get_operation", operationId, async () => {
+        await checkStack(stackId);
+        const op = await ops.get(operationId);
+        if (!op || op.stackId !== stackId) throw new HttpError(404, "not_found", "Introuvable");
+        const { id, type, status, revision, createdAt, finishedAt } = op;
+        return { id, type, status, revision, createdAt, finishedAt, done: !["pending", "running"].includes(status) };
       }));
       server.registerTool("get_available_versions", {
         description: "Dernières vérifications de registre, versions admissibles et digests par service",
