@@ -89,18 +89,19 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
       if (!user) return reply.code(403).send();
       if (req.method !== "POST") return reply.header("Allow", "POST").code(405).send();
       const actor = "mcp:" + grant.client + ":" + grant.user;
+      const owner = grant.user;
       const server = new McpServer({ name: "infrastructure", version: "1.0.0" });
       async function run(tool: string, target: string, fn: () => Promise<unknown>) {
         let timer: NodeJS.Timeout | undefined;
         try {
           // Un compte désactivé ou en changement de mot de passe perd l’accès même après la mise en file.
-          const live = await pool.query("SELECT 1 FROM users WHERE id=$1 AND active AND NOT must_change_password", [grant.user]);
+          const live = await pool.query("SELECT 1 FROM users WHERE id=$1 AND active AND NOT must_change_password", [owner]);
           if (!live.rowCount) throw new HttpError(403, "forbidden", "Compte inactif");
           const value = await Promise.race([fn(), new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new HttpError(504, "timeout", "Délai dépassé")), TOOL_TIMEOUT_MS);
           })]);
           const response = result(value);
-          if (response.content[0].text.length > TOOL_MAX_RESULT) {
+          if ((response.content[0]?.text.length ?? 0) > TOOL_MAX_RESULT) {
             await audit(pool, actor, "mcp." + tool, target, "failure").catch(() => {});
             return failure("response_too_large", "Réponse trop volumineuse : réduire limit ou affiner la demande", false);
           }
