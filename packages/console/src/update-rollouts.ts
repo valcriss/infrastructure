@@ -1,6 +1,6 @@
 import { editServiceImageTag, listComposeServices, type Container } from "@infra/shared";
 import { isDeepStrictEqual } from "node:util";
-import { readPolicy } from "./automation.js";
+import { readPolicy, savePolicy } from "./automation.js";
 import type { Application } from "./applications.js";
 import { audit, type Pool } from "./db.js";
 import { HttpError } from "./http-error.js";
@@ -176,7 +176,46 @@ export class Rollouts {
     return this.dispatch(row, user, actor, evidence, digestOf(content));
   }
 
+  /**
+   * Après un échec d'une campagne réelle : un seul retour automatique par déploiement (jamais de nouvelle tentative),
+   * puis suspension de l'application et diagnostic. Seul un administrateur peut la réarmer.
+   */
+  private async react() {
+    const failed = (await this.pool.query<{ plan_id: string; stack_id: string; evidence: Evidence; approved_by: string; requested_by: string; target_revision: number }>(
+      `SELECT r.plan_id,r.stack_id,p.evidence,p.approved_by,p.requested_by,r.target_revision
+         FROM update_rollouts r JOIN update_simulations p ON p.id=r.plan_id
+        WHERE r.status='attention' AND r.return_operation_id IS NULL AND r.auto_return_at IS NULL
+          AND p.execute AND p.evidence IS NOT NULL AND p.approved_by IS NOT NULL ORDER BY r.updated_at LIMIT 1`)).rows[0];
+    if (failed) {
+      const claimed = await this.pool.query("UPDATE update_rollouts SET auto_return_at=now() WHERE plan_id=$1 AND auto_return_at IS NULL", [failed.plan_id]);
+      if (claimed.rowCount) {
+        try {
+          await this.restore(failed.stack_id, failed.plan_id, { ...failed.evidence, revision: failed.target_revision }, failed.approved_by, failed.requested_by);
+          await audit(this.pool, "scheduler", "updates.auto_return", failed.plan_id, "success");
+        } catch {
+          await audit(this.pool, "scheduler", "updates.auto_return", failed.plan_id, "failure");
+        }
+      }
+    }
+    const done = (await this.pool.query<{ plan_id: string; stack_id: string; name: string; status: string; reason: string | null }>(
+      `SELECT r.plan_id,r.stack_id,s.name,r.status,r.reason FROM update_rollouts r JOIN update_simulations p ON p.id=r.plan_id JOIN stacks s ON s.id=r.stack_id
+        WHERE p.execute AND r.suspended_at IS NULL AND (r.status='restored' OR r.status='attention' AND r.auto_return_at IS NOT NULL) LIMIT 5`)).rows;
+    for (const row of done) {
+      const marked = await this.pool.query("UPDATE update_rollouts SET suspended_at=now() WHERE plan_id=$1 AND suspended_at IS NULL", [row.plan_id]);
+      if (!marked.rowCount) continue;
+      const policy = await readPolicy(this.pool, row.stack_id);
+      const why = row.status === "restored" ? "images source restaurées" : "retour automatique impossible ou échoué";
+      await savePolicy(this.pool, row.stack_id, { mode: policy.override, pause: { reason:
+        `Échec du déploiement supervisé ${row.plan_id.slice(0, 8)} (${row.reason ?? "inconnu"}), ${why} : diagnostic requis`.slice(0, 250), until: null } }, "scheduler")
+        .catch(() => {});
+      await audit(this.pool, "scheduler", "updates.suspended", row.plan_id, "failure");
+      this.deps.notify({ type: "updates.finished", title: "Application suspendue après échec", text: row.name + " · " + why + " (" + (row.reason ?? "inconnu") + ")",
+        status: row.status, path: "/stacks/" + row.stack_id, severity: "error" });
+    }
+  }
+
   async tick(now = new Date()) {
+    await this.react().catch(() => {});
     const row = (await this.pool.query<Row>(select + " WHERE r.status IN ('deploying','returning','observing','checking_return') LIMIT 1")).rows[0];
     if (!row) return;
     const returning = !!row.return_operation_id;

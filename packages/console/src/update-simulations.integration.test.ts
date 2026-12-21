@@ -5,7 +5,7 @@ import { simulationDay, UpdateSimulations } from "./update-simulations.js";
 import { createStack, getRevision } from "./stacks.js";
 import { OperationsService } from "./operations.js";
 import { Rollouts } from "./update-rollouts.js";
-import { savePolicy } from "./automation.js";
+import { readPolicy, savePolicy } from "./automation.js";
 
 it("applique les bornes locales même le jour du changement d’heure", () => {
   const local = (time: string) => simulationDay(new Date("2026-03-29T" + time + "Z"), "Europe/Paris");
@@ -36,7 +36,7 @@ it.skipIf(!url)("exécute une campagne réelle application par application, avec
   const host = randomUUID(), ids = [randomUUID(), randomUUID(), randomUUID()];
   const apps = ids.map(stackId => ({ stackId, kind: "managed", name: stackId, hostId: host,
     hostPresence: "online", status: "running", services: ["web"], currentRevision: 1, deployedRevision: 1, pendingDeploy: false }));
-  const worker = new UpdateSimulations(pool, { applications: async () => apps } as unknown as ConstructorParameters<typeof UpdateSimulations>[1]);
+  const worker = new UpdateSimulations(pool, { applications: async () => apps, watcher: { checkStack: async () => {} } } as unknown as ConstructorParameters<typeof UpdateSimulations>[1]);
   const evidence = { revision: 1, reference: "snap-001", backupAt: new Date(Date.now() - 60000).toISOString(), restoredAt: new Date().toISOString(), compatible: true as const };
   const user = randomUUID();
   const launcher = vi.fn(async (stackId: string, plan: string) => {
@@ -273,6 +273,106 @@ it.skipIf(!url).each(["success", "failed", "unknown", "rollback_failed", "offlin
     expect(send).toHaveBeenCalledTimes(returning ? 2 : 1);
   } finally {
     ops.close();
+    await pool.end();
+    await admin.query("DROP SCHEMA " + schema + " CASCADE");
+    await admin.end();
+  }
+}, 30000);
+
+it.skipIf(!url)("attend les scans manquants sans dépasser les files, puis retour automatique unique, suspension et anti-boucle", async () => {
+  const admin = createPool(url!);
+  const schema = "recovery_" + randomUUID().replaceAll("-", "");
+  await admin.query("CREATE SCHEMA " + schema);
+  const isolated = new URL(url!);
+  isolated.searchParams.set("options", "-c search_path=" + schema);
+  const pool = createPool(isolated.href);
+  await migrate(pool);
+  const host = randomUUID(), id = randomUUID(), user = randomUUID();
+  const app = { stackId: id, kind: "managed", name: id, hostId: host, hostPresence: "online", status: "running",
+    services: ["web"], currentRevision: 1, deployedRevision: 1, pendingDeploy: false };
+  const checkStack = vi.fn(async (_id: string) => {});
+  const deps = { applications: async () => [app], watcher: { checkStack } };
+  const worker = new UpdateSimulations(pool, deps as never);
+  const evidence = { revision: 2, reference: "snap-001", backupAt: new Date(Date.now() - 60000).toISOString(), restoredAt: new Date().toISOString(), compatible: true as const };
+  const scan = vi.spyOn(worker, "scan").mockRejectedValue(Object.assign(Error(), { status: 429 }));
+  const preview = vi.spyOn(worker, "preview").mockResolvedValue({ decision: "blocked", blockers: ["web:candidate_scan_missing"],
+    changes: [{ service: "web", targetTag: "2", targetDigest: "sha256:" + "a".repeat(64) }] } as never);
+  try {
+    await pool.query("INSERT INTO hosts(id,name,secret_hash) VALUES ($1,'recovery','x')", [host]);
+    await pool.query("INSERT INTO stacks(id,host_id,name,current_revision,deployed_revision) VALUES ($1,$2,'recovery',1,1)", [id, host]);
+    await pool.query("INSERT INTO users(id,email,role) VALUES($1,'admin@example.org','admin')", [user]);
+    const { campaign } = await worker.enqueue([id], "admin", true, null, { user, evidence, delaySeconds: 0 });
+    await worker.tick();
+    expect(checkStack).toHaveBeenCalledWith(id);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect((await worker.history(id, 1, campaign))[0]).toMatchObject({ status: "pending" });
+    await worker.tick();
+    expect(scan).toHaveBeenCalledTimes(1);
+    await pool.query("UPDATE update_simulations SET retry_after=now()-interval '1 second',created_at=now()-interval '2 hours' WHERE campaign=$1", [campaign]);
+    await worker.tick();
+    expect((await worker.history(id, 1, campaign))[0]).toMatchObject({ status: "completed", report: { decision: "blocked" } });
+    expect(preview).toHaveBeenCalled();
+
+    const [job] = await worker.history(id, 1, campaign);
+    await pool.query(`INSERT INTO update_rollouts(plan_id,stack_id,host_id,source_revision,target_revision,target_digest,status,reason)
+      VALUES ($1,$2,$3,1,2,'x','attention','unhealthy')`, [job.id, id, host]);
+    const notify = vi.fn();
+    const rollouts = new Rollouts(pool, { notify } as never);
+    const restore = vi.spyOn(rollouts, "restore").mockImplementation((async () => { await pool.query("UPDATE update_rollouts SET status='returning' WHERE plan_id=$1", [job.id]); return { revision: 3 }; }) as never);
+    const react = () => (rollouts as unknown as { react(): Promise<void> }).react();
+    await react();
+    await react();
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore.mock.calls[0]![2]).toMatchObject({ revision: 2, compatible: true });
+    expect(notify).not.toHaveBeenCalled();
+    await pool.query("UPDATE update_rollouts SET status='restored' WHERE plan_id=$1", [job.id]);
+    await react();
+    await react();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain("snap-001");
+    expect((await readPolicy(pool, id)).localPause).toBeTruthy();
+    expect(restore).toHaveBeenCalledTimes(1);
+    preview.mockResolvedValue({ decision: "requires_approval", blockers: [], changes: [] } as never);
+    const again = await worker.enqueue([id], "admin", true, null, { user, evidence, delaySeconds: 0 });
+    await savePolicy(pool, id, { mode: null, pause: null }, "admin");
+    await worker.tick();
+    expect((await worker.history(id, 1, again.campaign))[0]).toMatchObject({ report: { blockers: expect.arrayContaining(["recent_failure"]) } });
+  } finally {
+    await pool.end();
+    await admin.query("DROP SCHEMA " + schema + " CASCADE");
+    await admin.end();
+  }
+}, 30000);
+
+it.skipIf(!url).each(["manual", "assisted", "semi", "automatic"])("mode %s : le planificateur simule sans jamais déployer, même hôte hors ligne", async mode => {
+  const admin = createPool(url!);
+  const schema = "modes_" + randomUUID().replaceAll("-", "");
+  await admin.query("CREATE SCHEMA " + schema);
+  const isolated = new URL(url!);
+  isolated.searchParams.set("options", "-c search_path=" + schema);
+  const pool = createPool(isolated.href);
+  await migrate(pool);
+  const host = randomUUID(), id = randomUUID();
+  const app = { stackId: id, kind: "managed", name: id, hostId: host, hostPresence: "offline", status: "running",
+    services: ["web"], currentRevision: 1, deployedRevision: 1, pendingDeploy: false };
+  const launcher = vi.fn();
+  const deps = { applications: async () => [app], backup: async () => ({ state: "ok", pendingRevisions: 0 }),
+    watcher: { checks: async () => [], checkStack: vi.fn(), isChecking: () => false, policies: async () => ({}), ignoredTags: async () => ({}) },
+    candidates: { list: async () => [] } } as unknown as ConstructorParameters<typeof UpdateSimulations>[1];
+  const worker = new UpdateSimulations(pool, deps, "UTC");
+  worker.setLauncher(launcher as never);
+  try {
+    await pool.query("INSERT INTO hosts(id,name,secret_hash) VALUES ($1,'modes','x')", [host]);
+    await pool.query("INSERT INTO stacks(id,host_id,name,current_revision,deployed_revision) VALUES ($1,$2,'modes',1,1)", [id, host]);
+    await savePolicy(pool, id, { mode: mode as never, pause: null }, "admin");
+    const date = new Date("2026-12-01T03:30Z");
+    await worker.tick(date);
+    await worker.tick(date);
+    expect(launcher).not.toHaveBeenCalled();
+    expect((await pool.query("SELECT count(*)::int AS n FROM update_simulations WHERE execute")).rows[0].n).toBe(0);
+    expect((await pool.query("SELECT count(*)::int AS n FROM update_rollouts")).rows[0].n).toBe(0);
+    expect((await pool.query("SELECT count(*)::int AS n FROM operations")).rows[0].n).toBe(0);
+  } finally {
     await pool.end();
     await admin.query("DROP SCHEMA " + schema + " CASCADE");
     await admin.end();

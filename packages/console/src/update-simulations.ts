@@ -41,7 +41,9 @@ export function simulationDay(date: Date, zone: string, window: UpdateWindow = {
 }
 
 type Job = { id: string; campaign: string; stack_id: string; requested_by: string; scheduled_day: string | null; stop_on_block: boolean;
-  execute: boolean; approved_by: string | null; evidence: Evidence | null };
+  execute: boolean; approved_by: string | null; evidence: Evidence | null; created_at: Date };
+const waitable = /:(current|candidate)_(scan_missing|scan_stale|database_stale)$|:candidate_(pulling|scanning)$/;
+const scanWaitMs = 45 * 60_000;
 export type Launcher = (stackId: string, plan: string, evidence: Evidence, user: string, actor: string) => Promise<unknown>;
 export interface Options { window?: UpdateWindow; minAgeHours?: number }
 const inFlight = "('deploying','observing','returning','checking_return')";
@@ -224,8 +226,38 @@ export class UpdateSimulations {
     if (job.scheduled_day && (job.scheduled_day !== day || policy.effective === "manual")) return { skipped: "manual_or_outside_window" };
     const app = (await this.deps.applications()).find(a => a.stackId === job.stack_id);
     if (!app || app.kind !== "managed" || selfProjects().includes(app.name)) return { skipped: "ineligible" };
-    if (job.scheduled_day && app.hostPresence === "online") await this.deps.watcher.checkStack(job.stack_id);
-    return this.preview(app, undefined, job.execute ? !!job.evidence && evidenceFresh(job.evidence) : undefined);
+    if ((job.scheduled_day || job.execute) && app.hostPresence === "online") await this.deps.watcher.checkStack(job.stack_id).catch(() => {});
+    const report = await this.preview(app, undefined, job.execute ? !!job.evidence && evidenceFresh(job.evidence) : undefined);
+    // Prévention des boucles : une application dont le dernier déploiement supervisé a échoué reste à l'écart tant qu'un humain ne l'a pas réarmée.
+    if (job.execute && (await this.pool.query(
+      `SELECT 1 FROM update_rollouts WHERE stack_id=$1 AND status IN ('attention','restored') AND updated_at > now()-interval '24 hours'`,
+      [job.stack_id])).rowCount) {
+      report.blockers.push("recent_failure");
+      report.decision = "blocked";
+    }
+    return report;
+  }
+
+  /**
+   * Une campagne réelle demande elle-même les scans manquants, un à la fois selon les limites des files, puis attend.
+   * Retourne vrai tant que seuls des scans manquent et que le délai d'attente n'est pas dépassé.
+   */
+  private async awaitScans(job: Job, input: unknown) {
+    const report = input as Partial<Report>;
+    if (!report.changes || !report.blockers?.length || !report.blockers.every(b => waitable.test(b))) return false;
+    if (Date.now() - job.created_at.getTime() > scanWaitMs) return false;
+    const images = await loadUsedImages(this.pool, { stackId: job.stack_id });
+    for (const change of report.changes) {
+      const missing = report.blockers.filter(b => b.startsWith(change.service + ":"));
+      if (missing.some(b => /:current_(scan_missing|scan_stale|database_stale)$/.test(b))) {
+        const deployed = deployedImage(images, job.stack_id, change.service);
+        if (deployed) await this.deps.scans.request({ imageId: deployed.image.imageId, platform: deployed.image.platform ?? "",
+          hostId: deployed.user.hostId, imageRef: deployed.user.ref, trigger: "manual", requestedBy: job.requested_by }).catch(() => {});
+      }
+      if (missing.some(b => /:candidate_(scan_missing|scan_stale|database_stale)$/.test(b)) && change.targetTag && change.targetDigest)
+        await this.scan(job.stack_id, change.service, change.targetTag, job.requested_by, change.targetDigest).catch(() => {});
+    }
+    return true;
   }
 
   /** Une campagne réelle s'arrête dès qu'un déploiement échoue ou revient en arrière. */
@@ -271,8 +303,8 @@ export class UpdateSimulations {
       await this.stopFailedCampaigns();
       // Une campagne réelle avance une application à la fois : pas de déploiement en cours, délai écoulé, ordre respecté.
       const job = (await db.query<Job>(
-        `SELECT id,campaign,stack_id,requested_by,scheduled_day::text,stop_on_block,execute,approved_by,evidence
-           FROM update_simulations j WHERE status='pending' AND (NOT execute OR (
+        `SELECT id,campaign,stack_id,requested_by,scheduled_day::text,stop_on_block,execute,approved_by,evidence,created_at
+           FROM update_simulations j WHERE status='pending' AND (retry_after IS NULL OR retry_after <= now()) AND (NOT execute OR (
              NOT EXISTS (SELECT 1 FROM update_rollouts WHERE status IN ${inFlight})
              AND NOT EXISTS (SELECT 1 FROM update_simulations p WHERE p.campaign=j.campaign AND p.position<j.position AND p.status='pending')
              AND NOT EXISTS (SELECT 1 FROM update_simulations e JOIN update_rollouts r ON r.plan_id=e.id
@@ -280,6 +312,10 @@ export class UpdateSimulations {
           ORDER BY created_at,position LIMIT 1`)).rows[0];
       if (!job) return;
       const report = await this.simulate(job, day).catch(() => ({ failed: true }));
+      if (job.execute && await this.awaitScans(job, report).catch(() => false)) {
+        await db.query("UPDATE update_simulations SET retry_after=now()+interval '30 seconds' WHERE id=$1", [job.id]);
+        return;
+      }
       const status = "failed" in report ? "failed" : "skipped" in report ? "skipped" : "completed";
       const stop = job.stop_on_block && (!("decision" in report) || report.decision === "blocked");
       await db.query("BEGIN");
