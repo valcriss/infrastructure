@@ -1,7 +1,7 @@
 import cookie from "@fastify/cookie";
 import { RecoveryEvidence, Rollouts } from "./update-rollouts.js";
 import { evidenceFresh, CampaignBody } from "./update-evidence.js";
-import { UpdateSimulations } from "./update-simulations.js";
+import { UpdateSimulations, nextWindowOpening } from "./update-simulations.js";
 import { registerMcp } from "./mcp/server.js";
 import { registerMcpAdminRoutes } from "./mcp/admin.js";
 import fastifyStatic from "@fastify/static";
@@ -618,6 +618,13 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
     return reply.code(202).send(await simulations.enqueue(ids, req.actor, body.stopOnBlock, null,
       { user: req.user.id, evidence: { ...body.evidence, revision: 1 }, delaySeconds: body.delaySeconds }));
   });
+  app.get("/api/v1/updates/schedule", { preHandler: apiAuth }, async () => ({
+    enabled: Boolean(config.simulationTimezone),
+    timezone: config.simulationTimezone ?? null,
+    window: config.updateWindow,
+    publicationDelayHours: config.publicationDelayHours,
+    ...(config.simulationTimezone ? nextWindowOpening(new Date(), config.simulationTimezone, config.updateWindow) : { active: false, next: null }),
+  }));
   app.get("/api/v1/updates/campaigns/:campaign", { preHandler: apiAuth }, req =>
     simulations.campaignReport(z.object({ campaign: z.uuid() }).parse(req.params).campaign));
   const simulationParams = z.object({ id: z.uuid() });
