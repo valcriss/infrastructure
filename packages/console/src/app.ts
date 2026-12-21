@@ -640,7 +640,9 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
     const { id, plan, service } = simulationParams.extend({ plan: z.uuid(), service: z.string().min(1).max(128) }).parse(req.params);
     return simulations.scanFromPlan(id, plan, service, req.actor);
   });
-  if (config.mcpConfig) registerMcp(app, config.mcpConfig, pool, applications, { watcher, candidates, scans, ops, simulations });
+  if (config.mcpConfig) registerMcp(app, config.mcpConfig, pool, applications, { watcher, candidates, scans, ops, simulations,
+    diagnostics: { isOnline: (id) => gateway.isOnline(id), logs: logStreams, metrics, dashboard },
+    removalPlan: (hostId, stack) => removalPlans.plan(hostId, stack) });
 
   app.get("/agent/ws", { websocket: true }, (socket) => gateway.handle(socket));
 
