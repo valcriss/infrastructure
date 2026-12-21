@@ -1,6 +1,6 @@
 # Infrastructure · Feuille de route MCP et mises à jour automatiques
 
-**État** — Implémentation locale sur la base `1d8f05a`. 18 outils MCP, simulations persistantes, préparation Web de révisions, déploiement et retour supervisés avec validation administrateur. Les deux dernières actions sont réservées au Web. Authentik réel, exécution autonome et recette Docker restent ouverts. Aucune activation en production.
+**État** — Implémentation locale sur la base `ffd51a3`. 19 outils MCP, simulations persistantes, préparation Web de révisions, déploiement et retour supervisés, campagnes réelles ordonnées (REST administrateur, migration 037). Recette partielle sur monserveur (console et agent jetables, réels) : démarrage, migrations 001–037, enrôlement, déploiement d’une stack jetable et refus de campagne. Authentik réel, exécution autonome, déploiement d’une campagne réelle et recette Docker complète restent ouverts. Aucune activation en production.
 
 **Lecture des cases** — Une case cochée couvre le périmètre écrit sur sa ligne. Les tests locaux utilisent PostgreSQL jetable, des JWT de test et des doubles pour le registre et les agents. Les recettes sur serveur et les validations dans Claude et ChatGPT restent ouvertes. Les cases mixtes ont été scindées le 21 décembre 2026. Leur nombre ne mesure pas un pourcentage d’avancement.
 
@@ -14,7 +14,7 @@
 
 **Objectif V1** — Depuis Claude et ChatGPT, administrer les applications Docker via un MCP distant protégé par Authentik, de la création au retrait. La console doit aussi pouvoir gérer les mises à jour sans conversation IA active.
 
-**Prochaine action** — Lot 08 · Couvrir les applications dont seule une partie des services évolue, éprouver le parcours supervisé sur une stack jetable avec agent réel et vérifier la restauration des données auprès du fournisseur. Conserver les déploiements sans intervention désactivés tant que ces garanties manquent.
+**Prochaine action** — Lot 08 · Éprouver une campagne réelle jusqu’au déploiement sur console et agent jetables : dépôt Git HTTPS jetable (Gitea ou équivalent avec CA), contrôle de versions, scans Trivy et image candidate. Puis couvrir les applications dont seule une partie des services évolue et vérifier la restauration des données auprès du fournisseur. Conserver les déploiements sans intervention désactivés.
 
 ## Mode d'emploi pour chaque intervenant
 
@@ -140,15 +140,18 @@ La première mise en production se fait en simulation avant d'ouvrir l'exécutio
 ## 08 · Exécution automatique et campagnes en V1
 
 - [x] Planifier les simulations dans PostgreSQL avec fuseau, plage 3 h–5 h, exclusions, verrou consultatif, reprise et déduplication quotidienne. Tester le changement d’heure.
-- [ ] Étendre le planificateur à l’exécution avec fenêtres configurables, délai de publication et respect des limites des files de scans.
+- [x] Fenêtres configurables (`UPDATE_WINDOW_START_HOUR`, `UPDATE_WINDOW_END_HOUR`, passage de minuit) et délai de publication (`UPDATE_PUBLICATION_DELAY_HOURS`). Tests locaux PostgreSQL.
+- [ ] Respecter les limites des files de scans pendant les campagnes d’exécution. Le planificateur quotidien n’exécute jamais : seule une campagne explicite d’un administrateur déploie.
 - [x] Mettre en file des simulations ordonnées pour plusieurs applications. Tester annulation, arrêt au premier blocage, historique et reprise.
-- [ ] Ajouter exécution réelle, délais entre applications, arrêt sur échec de déploiement et rapport final consolidé.
+- [x] Exécution réelle côté code (migration 037, `POST /api/v1/updates/campaigns`, rapport `GET …/{campaign}` et `get_update_campaign`) : une application à la fois, délai entre applications, arrêt au premier échec ou retour arrière, rapport consolidé. Tests locaux PostgreSQL avec lanceur simulé.
+- [ ] Campagne réelle jusqu’au déploiement sur agent réel : exige un dépôt Git HTTPS, un contrôle de versions, des scans Trivy et une image candidate (voir recette du 2026-12-21).
 - [x] Recontrôler le plan avant création de la révision et tester un manifeste remplacé entre simulation et validation.
 - [x] Déploiement supervisé · Revérifier la révision, le plan, les manifestes, le rôle admin actif, l’hôte, les healthchecks, les pauses et la synchronisation Git. Exiger une attestation datée de restauration. Tester les refus avant envoi sur PostgreSQL.
 - [ ] Pour les déploiements sans intervention, vérifier les sauvegardes applicatives auprès de leur fournisseur et revalider toutes les conditions au départ. Tester les courses avec les autres opérations.
 - [x] Conserver les digests source et cible dans les simulations et distinguer sauvegarde Git et données applicatives.
 - [x] Résoudre le digest source par plateforme dans le registre et vérifier sa correspondance avec l’image observée avant préparation. Tester le refus d’une mauvaise variante et d’un manifeste absent.
-- [ ] Garantir la disponibilité des images de retour pendant le déploiement et bloquer toute migration à risque sans procédure de restauration vérifiée.
+- [x] Images de retour : nettoyage d’hôte refusé (`rollback_images_required`) pendant un déploiement supervisé ou 24 h après une attention. Migration à risque (hors patch ou digest) bloquée sans attestation de restauration fraîche (`service:restore_unverified`). Tests locaux ; la porte de restauration n’a pas de test dédié.
+- [ ] Vérifier la procédure de restauration auprès d’un fournisseur de sauvegarde réel (l’attestation reste déclarative).
 - [x] Tester le déploiement supervisé via OperationsService avec agent simulé. Suivre les identifiants des images et les healthchecks pendant cinq minutes, persister le résultat et émettre la notification.
 - [ ] Confirmer le déploiement complet sur agent réel, le suivi des erreurs, la stabilité et la réception du webhook.
 - [x] Après échec confirmé, tester le retour déclenché par un administrateur vers les images épinglées antérieures et les cinq minutes de surveillance. Refuser un second retour et un résultat inconnu après redémarrage.
@@ -216,3 +219,4 @@ La première mise en production se fait en simulation avant d'ouvrir l'exécutio
 | 2026-12-21 | 08 | Migration 036, réservation transactionnelle et suivi persistant. Cinq scénarios de simulation et déploiement supervisé réussis sur PostgreSQL 17 avec agent simulé, dont trois parcours de déploiement. | Câbler les contrôles Web et éprouver les échecs. |
 | 2026-12-21 | 08, 10 | Dix tests de planification et supervision réussis avec PostgreSQL isolé, dont mauvais digest, healthcheck négatif, rupture de suivi et échec du retour. Les 38 tests notifications, OpenAPI et stacks passent. | Relancer les suites complètes et documenter les limites. |
 | 2026-12-21 | 08, 10, 11 | 46 cases cochées et 48 ouvertes après séparation des vérifications locales et réelles. 845 tests réussis sous Linux Node 24 et PostgreSQL 17, 28 tests conditionnels ignorés. Les 12 scénarios de simulation et supervision passent. Build, typecheck, lint, audit de production et validation Compose réussis. | Agent réel, interface Web, fournisseur de sauvegarde et campagnes autonomes restent à valider. |
+| 2026-12-21 | 08 | **Tests locaux** : migration 037, fenêtres et délai configurables, campagne PostgreSQL (ordre, délai, un seul déploiement, arrêt sur échec, rapport, échec de lancement), refus de nettoyage pendant un déploiement ; typecheck, lint et build réussis. Échecs locaux Windows préexistants et sans lien (sauvegarde Git, message TLS, proxy Trivy). **Recette serveur (monserveur)** : lecture seule puis projet Compose `lot08r` jetable (images construites depuis la branche, sous-réseau 10.250.77.0/24, port loopback) avec PostgreSQL 17, console et agent réels. Migrations 001–037 appliquées, enrôlement réel, déploiement d’une stack à deux services, refus sans session (401), sans attestation (400) et avec attestation périmée (409), campagne bloquée proprement sans contrôle de versions (`missing_check`, aucun conteneur modifié). Tout a été supprimé ensuite (conteneurs, volumes, réseau, images, dossiers). **Production** : aucune modification, console 0.0.43 intacte, rien activé. | Campagne réelle jusqu’au déploiement : Git HTTPS jetable, contrôle de versions, scans, image candidate. |
