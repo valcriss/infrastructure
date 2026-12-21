@@ -100,3 +100,16 @@ http:
 ```
 
 Valider la réponse JSON sur les deux URL publiques, puis le 401 avec défi Bearer sur /mcp sans session. Tester aussi le refus d'un jeton Studio, la protection de / et de /api/v1 et l'absence de redirection HTML sur /mcp. Pour revenir en arrière, retirer ce routeur avant de désactiver MCP_CONFIG. Les applications et les politiques sauvegardées restent en place.
+
+## Bornes des outils
+
+Chaque appel d'outil échoue après 20 s (`timeout`, réessayable) et refuse une réponse de plus de 200 000 caractères (`response_too_large`). Les erreurs sont structurées : `{"error":{"code","message","retryable"}}` avec `rate_limited`, `not_found`, `conflict`, `invalid_request`, `forbidden`, `unavailable`. Aucun message interne n'est transmis. Le compte lié est revalidé (actif, sans changement de mot de passe) à chaque appel : une désactivation coupe donc aussi les opérations déjà en file. `get_operation` (stackId, operationId) suit une opération asynchrone sans journal.
+
+## Exposition réelle et Authentik (monserveur)
+
+Traefik : le routeur `infra-mcp` (priorité 200, sans middleware Authentik, trois chemins exacts, service `infra`) est publié dans `dynamic.yml`, sauvegarde `dynamic.yml.pre-infra-mcp-20261221` ; retour arrière = retirer le bloc ou restaurer la copie. `/`, `/api/v1` et les autres hôtes restent protégés. Tant que la console de production n'embarque pas MCP (0.0.43), ces chemins ne répondent pas en MCP : MCP_CONFIG reste vide.
+
+Authentik : application `infra-mcp` et fournisseur OAuth2 « Infra MCP », public, identifiant client `https://infra.asterie.eu/mcp` (l'audience du jeton est l'identifiant client), émetteur `https://auth.asterie.eu/application/o/infra-mcp/`, signature RS256 (même clé que Studio), consentement explicite, PKCE S256 pris en charge (Authentik annonce aussi `plain`, non désactivable par fournisseur), jeton d'accès 1 h, jeton de renouvellement 24 h, scopes `infra:read`, `infra:create`, `infra:updates` (mappings « Infra MCP - … »). URL de retour exactes : `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, `https://chatgpt.com/connector_platform_oauth_redirect` (à confirmer à la première connexion ChatGPT). Accès limité par liaison aux seuls comptes `akadmin` et `daniel`. Le flux de connexion Authentik demande l'OTP une seule fois ; le flux d'autorisation du fournisseur n'en ajoute pas. Retour arrière : supprimer l'application, le fournisseur et les trois mappings.
+
+Activation (action humaine, non faite) : calculer pour chaque compte le sujet `sub` (hashed_user_id) et l'UUID du compte console, définir `MCP_CONFIG` hors dépôt (`origin`, `issuer`, `jwks`, `grants` avec `client` = `https://infra.asterie.eu/mcp`), redéployer la console avec accord, puis connecter Claude (Paramètres → Connecteurs → ajouter `https://infra.asterie.eu/mcp`) et ChatGPT (mode développeur → connecteur MCP, même URL, OAuth). Contrôler ensuite `aud`, `iss`, `azp`, `scope`, la rotation du JWKS et la révocation d'une session.
+
