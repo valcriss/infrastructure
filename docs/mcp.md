@@ -40,6 +40,7 @@ Les listes d'UUID limitent l'accès. Une liste vide refuse tout. La valeur JSON 
 | set_version_rule, set_ignored_tag | ImageWatcher | opérateur, infra:updates | changer la sélection de tags sans modifier le mode de la stack |
 | simulate_updates, cancel_update_simulation | UpdateSimulations | opérateur, infra:updates | vérifier toutes les cibles, annulation par le demandeur |
 | get_update_history | UpdateSimulations | lecteur, infra:read | rapports par application autorisée, filtre facultatif par campagne |
+| get_update_campaign | UpdateSimulations | lecteur, infra:read | rapport consolidé d'une campagne, limité aux applications visibles, sans référence de sauvegarde |
 | list_update_exceptions | listExceptions | lecteur, infra:read | exceptions et pauses actives filtrées par hôte et application, sans motif |
 | get_update_policy, set_update_policy | readPolicy, savePolicy | lecture puis opérateur et infra:updates pour modifier | exception par application, aucune exception par service |
 | À faire · remédiation | remediation-routes | opérateur ou administrateur selon action, infra:updates | contrôle par application |
@@ -72,7 +73,11 @@ La migration 036 conserve la progression du déploiement et du retour. Les POST 
 
 La migration 034 ajoute le digest aux candidats. La migration 035 crée la file PostgreSQL et l’historique des simulations. Le worker traite une application à la fois avec un verrou PostgreSQL, toutes les 15 secondes. Les tâches en attente survivent au redémarrage.
 
-Définir `UPDATE_SIMULATION_TIMEZONE=Europe/Paris` pour ouvrir la fenêtre quotidienne de 3 h inclus à 5 h exclues. Une valeur vide désactive les nouvelles campagnes quotidiennes. Les simulations demandées manuellement restent disponibles. Les campagnes quotidiennes vérifient les registres et lisent les scans existants. Elles excluent le mode manuel, les projets de la console, les applications non déployées et les stacks entretenues par la console. Une pause empêche le traitement de la cible. Aucun déclenchement de scan ou de déploiement automatique n’est activé.
+Définir `UPDATE_SIMULATION_TIMEZONE=Europe/Paris` pour ouvrir la fenêtre quotidienne, par défaut de 3 h inclus à 5 h exclues. `UPDATE_WINDOW_START_HOUR` et `UPDATE_WINDOW_END_HOUR` (0 à 23, différents, la fenêtre peut franchir minuit) la modifient. `UPDATE_PUBLICATION_DELAY_HOURS` (48 par défaut) fixe l’âge minimal d’une image cible. Une valeur vide désactive les nouvelles campagnes quotidiennes. Les simulations demandées manuellement restent disponibles. Les campagnes quotidiennes vérifient les registres et lisent les scans existants. Elles excluent le mode manuel, les projets de la console, les applications non déployées et les stacks entretenues par la console. Une pause empêche le traitement de la cible. Aucun déclenchement de scan ou de déploiement automatique n’est activé.
+
+## Campagne réelle supervisée
+
+`POST /api/v1/updates/campaigns` (session administrateur, jamais le MCP ni le planificateur) reçoit `stackIds`, `stopOnBlock`, `delaySeconds` (0 à 86 400) et une attestation de sauvegarde et de restauration de moins de 24 h. La migration 037 les conserve. Une seule application avance à la fois : simulation, préparation de la révision, déploiement supervisé, puis attente du délai après un succès stable. Le premier échec ou retour arrière annule les applications restantes (`deployment_failed`). Un blocage les annule aussi si `stopOnBlock` est vrai. Les changements autres que patch ou digest sont bloqués (`restore_unverified`) si l’attestation expire avant leur tour. `GET /api/v1/updates/campaigns/{campaign}` ou `get_update_campaign` donne le rapport consolidé. Le nettoyage d’un hôte est refusé tant qu’un déploiement supervisé est en cours ou en attente de décision, afin de conserver les images de retour. Avant l’exécution, la campagne demande les scans manquants (courant et candidat) et attend jusqu’à 45 min (migration 038, reprise toutes les 30 s) ; elle pousse la révision préparée dans Git avant le lancement. Après un échec, la console tente un seul retour automatique vers la révision source avec l’attestation de la campagne, puis suspend l’application (pause locale) et notifie. Une application en échec ou restaurée depuis moins de 24 h est bloquée (`recent_failure`).
 
 ## Recette
 
@@ -95,3 +100,16 @@ http:
 ```
 
 Valider la réponse JSON sur les deux URL publiques, puis le 401 avec défi Bearer sur /mcp sans session. Tester aussi le refus d'un jeton Studio, la protection de / et de /api/v1 et l'absence de redirection HTML sur /mcp. Pour revenir en arrière, retirer ce routeur avant de désactiver MCP_CONFIG. Les applications et les politiques sauvegardées restent en place.
+
+## Bornes des outils
+
+Chaque appel d'outil échoue après 20 s (`timeout`, réessayable) et refuse une réponse de plus de 200 000 caractères (`response_too_large`). Les erreurs sont structurées : `{"error":{"code","message","retryable"}}` avec `rate_limited`, `not_found`, `conflict`, `invalid_request`, `forbidden`, `unavailable`. Aucun message interne n'est transmis. Le compte lié est revalidé (actif, sans changement de mot de passe) à chaque appel : une désactivation coupe donc aussi les opérations déjà en file. `get_operation` (stackId, operationId) suit une opération asynchrone sans journal.
+
+## Exposition réelle et Authentik (monserveur)
+
+Traefik : le routeur `infra-mcp` (priorité 200, sans middleware Authentik, trois chemins exacts, service `infra`) est publié dans `dynamic.yml`, sauvegarde `dynamic.yml.pre-infra-mcp-20261221` ; retour arrière = retirer le bloc ou restaurer la copie. `/`, `/api/v1` et les autres hôtes restent protégés. Tant que la console de production n'embarque pas MCP (0.0.43), ces chemins ne répondent pas en MCP : MCP_CONFIG reste vide.
+
+Authentik : application `infra-mcp` et fournisseur OAuth2 « Infra MCP », public, identifiant client `https://infra.asterie.eu/mcp` (l'audience du jeton est l'identifiant client), émetteur `https://auth.asterie.eu/application/o/infra-mcp/`, signature RS256 (même clé que Studio), consentement explicite, PKCE S256 pris en charge (Authentik annonce aussi `plain`, non désactivable par fournisseur), jeton d'accès 1 h, jeton de renouvellement 24 h, scopes `infra:read`, `infra:create`, `infra:updates` (mappings « Infra MCP - … »). URL de retour exactes : `https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`, `https://chatgpt.com/connector_platform_oauth_redirect` (à confirmer à la première connexion ChatGPT). Accès limité par liaison aux seuls comptes `akadmin` et `daniel`. Le flux de connexion Authentik demande l'OTP une seule fois ; le flux d'autorisation du fournisseur n'en ajoute pas. Retour arrière : supprimer l'application, le fournisseur et les trois mappings.
+
+Activation (action humaine, non faite) : calculer pour chaque compte le sujet `sub` (hashed_user_id) et l'UUID du compte console, définir `MCP_CONFIG` hors dépôt (`origin`, `issuer`, `jwks`, `grants` avec `client` = `https://infra.asterie.eu/mcp`), redéployer la console avec accord, puis connecter Claude (Paramètres → Connecteurs → ajouter `https://infra.asterie.eu/mcp`) et ChatGPT (mode développeur → connecteur MCP, même URL, OAuth). Contrôler ensuite `aud`, `iss`, `azp`, `scope`, la rotation du JWKS et la révocation d'une session.
+

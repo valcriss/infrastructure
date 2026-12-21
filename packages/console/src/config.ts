@@ -3,6 +3,10 @@ import { parseTlsSkipVerifyHosts } from "./tls-policy.js";
 export interface Config {
   mcpConfig?: string;
   simulationTimezone?: string;
+  /** Fenêtre locale [start, end[ en heures entières ; peut franchir minuit. */
+  updateWindow: { start: number; end: number };
+  /** Âge minimal d'une image cible avant sa sélection. */
+  publicationDelayHours: number;
   host: string;
   port: number;
   databaseUrl: string;
@@ -40,6 +44,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl,
     mcpConfig: env.MCP_CONFIG || undefined,
     simulationTimezone: env.UPDATE_SIMULATION_TIMEZONE || undefined,
+    updateWindow: updateWindow(env.UPDATE_WINDOW_START_HOUR, env.UPDATE_WINDOW_END_HOUR),
+    publicationDelayHours: boundedInt(env.UPDATE_PUBLICATION_DELAY_HOURS, 48, 0, 720, "UPDATE_PUBLICATION_DELAY_HOURS"),
     sharedDir: env.SHARED_DIR ?? "/shared",
     webDir: env.WEB_DIR === "" ? null : (env.WEB_DIR ?? null),
     secureCookies: env.SECURE_COOKIES === "true",
@@ -52,6 +58,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webauthnOrigin: env.WEBAUTHN_ORIGIN || null,
     metricsRetentionDays: boundedInt(env.METRICS_RETENTION_DAYS, 7, 1, 365, "METRICS_RETENTION_DAYS"),
   };
+}
+
+function updateWindow(start: string | undefined, end: string | undefined) {
+  const window = { start: boundedInt(start, 3, 0, 23, "UPDATE_WINDOW_START_HOUR"), end: boundedInt(end, 5, 0, 23, "UPDATE_WINDOW_END_HOUR") };
+  if (window.start === window.end) throw new Error("UPDATE_WINDOW_START_HOUR et UPDATE_WINDOW_END_HOUR doivent différer");
+  return window;
 }
 
 function boundedInt(raw: string | undefined, fallback: number, min: number, max: number, name: string): number {

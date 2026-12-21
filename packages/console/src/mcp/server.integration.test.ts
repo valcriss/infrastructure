@@ -18,6 +18,8 @@ it.skipIf(!url)("MCP OAuth, cloisonnement et création multiservice sans déploi
   const hostId = randomUUID(), other = randomUUID(), user = randomUUID();
   const origin = "https://infra.example.org", issuer = "https://auth.example.org/o/infra/";
   const { publicKey, privateKey } = await generateKeyPair("RS256");
+  let opStack = "";
+  const opId = randomUUID();
   const sign = (extra = {}) => new SignJWT({ scope: "infra:read infra:create infra:updates", client_id: "claude",
     iss: issuer, sub: "alice", aud: origin + "/mcp", exp: Math.floor(Date.now()/1000) + 600, ...extra })
     .setProtectedHeader({ alg: "RS256" }).setIssuedAt().sign(privateKey);
@@ -39,7 +41,7 @@ it.skipIf(!url)("MCP OAuth, cloisonnement et création multiservice sans déploi
     registerMcp(app, JSON.stringify({ origin, issuer, jwks: issuer + "jwks/",
       grants: [{ user, client: "claude", subject: "alice", hosts: [hostId], stacks: "*", create: true, updates: true }] }),
       pool, async () => [hostId, other].map(id => ({ hostId: id, name: id, compose: "secret", updatesAvailable: 1 } as unknown as Application)),
-      { ops: { list: async () => [] }, watcher, candidates, simulations } as unknown as Parameters<typeof registerMcp>[4], async () => publicKey);
+      { ops: { list: async () => [], get: async (id: string) => id === opId ? { id, stackId: opStack, type: "deploy", status: "running", revision: 1, createdAt: "x", finishedAt: null } : null }, watcher, candidates, simulations } as unknown as Parameters<typeof registerMcp>[4], async () => publicKey);
     for (const suffix of ["", "/mcp"]) expect((await app.inject("/.well-known/oauth-protected-resource" + suffix)).json().resource).toBe(origin + "/mcp");
     expect((await app.inject("/mcp")).headers["www-authenticate"]).toContain("resource_metadata");
     for (const extra of [{ exp: 1 }, { iss: "studio" }, { aud: "studio" }]) expect((await post(await sign(extra))).statusCode).toBe(401);
@@ -81,6 +83,14 @@ it.skipIf(!url)("MCP OAuth, cloisonnement et création multiservice sans déploi
       expect((await post(token, "tools/call", { name: tool, arguments: { stackId: other } })).json().result.isError).toBe(true);
     }
     const simulate = async (stackIds: string[]) => (await post(token, "tools/call", { name: "simulate_updates", arguments: { stackIds } })).json().result;
+    opStack = stackId;
+    const follow = async (operationId: string, id = stackId) =>
+      (await post(token, "tools/call", { name: "get_operation", arguments: { stackId: id, operationId } })).json().result;
+    expect(JSON.parse((await follow(opId)).content[0].text)).toMatchObject({ status: "running", done: false });
+    const missing = await follow(randomUUID());
+    expect(missing.isError).toBe(true);
+    expect(JSON.parse(missing.content[0].text).error).toMatchObject({ code: "not_found", retryable: false });
+    expect((await follow(opId, other)).isError).toBe(true);
     expect((await simulate([stackId, other])).isError).toBe(true);
     expect(await simulations.history(stackId, 5)).toHaveLength(0);
     const { campaign } = JSON.parse((await simulate([stackId])).content[0].text);

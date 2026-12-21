@@ -1,5 +1,6 @@
 import cookie from "@fastify/cookie";
 import { RecoveryEvidence, Rollouts } from "./update-rollouts.js";
+import { evidenceFresh, CampaignBody } from "./update-evidence.js";
 import { UpdateSimulations } from "./update-simulations.js";
 import { registerMcp } from "./mcp/server.js";
 import fastifyStatic from "@fastify/static";
@@ -596,11 +597,26 @@ export async function buildApp({ config, pool, logger = false, masterKey, allowI
   registerBackupRoutes(app, { backup, session: auth, apiAuth });
   const applications = () => listApplications({ pool, metrics, scans, watcher, isOnline: (id) => gateway.isOnline(id) });
   const simulations = new UpdateSimulations(pool, { applications, registry: registryClient, watcher, candidates,
-    scans, backup: () => backup.status() }, config.simulationTimezone);
+    scans, backup: () => backup.status(), syncBackup: () => backup.sync() }, config.simulationTimezone,
+    { window: config.updateWindow, minAgeHours: config.publicationDelayHours });
   app.addHook("onClose", async () => simulations.close());
   const rollouts = new Rollouts(pool, { applications, simulations, ops, registry: registryClient,
     online: id => gateway.isOnline(id), notify: event => notifier.notify(event) });
+  simulations.setLauncher((id, plan, evidence, user, actor) => rollouts.launch(id, plan, evidence, user, actor));
   app.addHook("onClose", async () => rollouts.close());
+  const campaignBody = CampaignBody;
+  app.post("/api/v1/updates/campaigns", { preHandler: auth }, async (req, reply) => {
+    if (req.user?.role !== "admin") throw new HttpError(403, "forbidden", "Administrateur requis");
+    const body = campaignBody.parse(req.body);
+    const ids = [...new Set(body.stackIds)];
+    if (!evidenceFresh(body.evidence)) throw new HttpError(409, "backup_expired", "Attester une sauvegarde de moins de 24 h et sa restauration de test.");
+    const found = await pool.query("SELECT 1 FROM stacks WHERE id=ANY($1::uuid[])", [ids]);
+    if (found.rowCount !== ids.length) throw new HttpError(404, "not_found", "Application introuvable");
+    return reply.code(202).send(await simulations.enqueue(ids, req.actor, body.stopOnBlock, null,
+      { user: req.user.id, evidence: { ...body.evidence, revision: 1 }, delaySeconds: body.delaySeconds }));
+  });
+  app.get("/api/v1/updates/campaigns/:campaign", { preHandler: apiAuth }, req =>
+    simulations.campaignReport(z.object({ campaign: z.uuid() }).parse(req.params).campaign));
   const simulationParams = z.object({ id: z.uuid() });
   for (const action of ["launch", "restore"] as const) {
     app.post(`/api/v1/stacks/:id/simulations/:plan/${action}`, { preHandler: auth }, async (req, reply) => {
