@@ -20,6 +20,9 @@ import { HttpError } from "../http-error.js";
 import { registerDiagnostics, type Diagnostics } from "./diagnostics.js";
 import { registerLifecycleTools, type Plan } from "./lifecycle.js";
 import { redactText } from "./secrets.js";
+import { registerSecurityTools } from "./security.js";
+import type { RemediationApply } from "../remediation-apply.js";
+import type { RemediationService } from "../remediation.js";
 
 const https = z.url({ protocol: /^https$/ }).refine(value => {
   const u = new URL(value);
@@ -35,6 +38,7 @@ const settings = z.strictObject({
     updates: z.boolean().default(false),
   })).min(1),
 });
+export const parseMcpConfig = (raw: string) => settings.parse(JSON.parse(raw));
 const page = { offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(25) };
 const read = "infra:read";
 const create = "infra:create";
@@ -59,7 +63,7 @@ export const classify = (error: unknown) => {
 
 export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
   applications: () => Promise<Application[]>,
-  services: { watcher: ImageWatcher; candidates: CandidateScans; scans: ScanService; ops: OperationsService; simulations: UpdateSimulations; diagnostics?: Diagnostics; removalPlan?: (hostId: string, stack: { id: string; project: string }) => Promise<unknown> },
+  services: { watcher: ImageWatcher; candidates: CandidateScans; scans: ScanService; ops: OperationsService; simulations: UpdateSimulations; diagnostics?: Diagnostics; security?: { remediation: RemediationService; apply: RemediationApply }; removalPlan?: (hostId: string, stack: { id: string; project: string }) => Promise<unknown> },
   key?: JWTVerifyGetKey) {
   const plans = new Map<string, Plan>();
   const config = settings.parse(JSON.parse(raw));
@@ -87,6 +91,8 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
       const client = claims.client_id ?? claims.azp;
       const grant = config.grants.find(g => g.subject === claims.sub && g.client === client);
       if (!grant || (claims.azp && claims.azp !== client)) return reply.code(403).send();
+      const revoked = await pool.query("SELECT 1 FROM mcp_revocations WHERE client=$1 AND subject=$2", [grant.client, grant.subject]);
+      if (revoked.rowCount) return reply.code(403).send();
       const scopes = typeof claims.scope === "string" ? claims.scope.split(" ") : [];
       if (!scopes.includes(read)) return reply.header("WWW-Authenticate",
         challenge + ', error="insufficient_scope", scope="infra:read"').code(403).send();
@@ -192,6 +198,12 @@ export function registerMcp(app: FastifyInstance, raw: string, pool: Pool,
         scopes, operator: hasRole(user.role, "operator"),
         ...(services.removalPlan ? { removalPlan: services.removalPlan } : {}),
         ...(services.diagnostics ? { isOnline: services.diagnostics.isOnline } : {}) });
+      if (services.security) {
+        registerSecurityTools({ server, pool, actor, run, checkStack, hostAllowed, plans,
+          services: { scans: services.scans, ...services.security },
+          grant: { hosts: grant.hosts, stacks: grant.stacks, manage: grant.updates },
+          scopes, operator: hasRole(user.role, "operator") });
+      }
       server.registerTool("get_available_versions", {
         description: "Dernières vérifications de registre, versions admissibles et digests par service",
         inputSchema: { ...stackInput, ...page }, annotations: { readOnlyHint: true },
